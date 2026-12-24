@@ -1,0 +1,33 @@
+# JavaScript dependencies and caches
+/node_modules/
+/.expo/
+/.metro-cache/
+
+# Generated native projects and build products
+/ios/
+/android/
+/dist/
+/build/
+/DerivedData/
+*.xcarchive
+*.ipa
+*.appex
+xcuserdata/
+*.xcuserstate
+
+# Credentials, provisioning, local configuration and logs
+.env*
+*.mobileprovision
+*.p12
+*.p8
+*.pem
+*.key
+*.cer
+*.log
+.DS_Store
+*.swp
+*.tmp
+
+# Python caches
+__pycache__/
+*.pyc

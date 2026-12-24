@@ -1,0 +1,540 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 110;
+	objects = {
+
+/* Begin PBXContainerItemProxy section */
+		002E438930826345008DD763 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 002E437330826345008DD763 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 002E437A30826345008DD763;
+			remoteInfo = SigningProbe;
+		};
+		002E439330826345008DD763 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 002E437330826345008DD763 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 002E437A30826345008DD763;
+			remoteInfo = SigningProbe;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		002E437B30826345008DD763 /* SigningProbe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SigningProbe.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		002E438830826345008DD763 /* SigningProbeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SigningProbeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		002E439230826345008DD763 /* SigningProbeUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SigningProbeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		002E437D30826345008DD763 /* SigningProbe */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SigningProbe;
+			sourceTree = "<group>";
+		};
+		002E438B30826345008DD763 /* SigningProbeTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SigningProbeTests;
+			sourceTree = "<group>";
+		};
+		002E439530826345008DD763 /* SigningProbeUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SigningProbeUITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		002E437830826345008DD763 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
+		002E438530826345008DD763 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
+		002E438F30826345008DD763 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		002E437230826345008DD763 = {
+			isa = PBXGroup;
+			children = (
+				002E437D30826345008DD763 /* SigningProbe */,
+				002E438B30826345008DD763 /* SigningProbeTests */,
+				002E439530826345008DD763 /* SigningProbeUITests */,
+				002E437C30826345008DD763 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		002E437C30826345008DD763 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				002E437B30826345008DD763 /* SigningProbe.app */,
+				002E438830826345008DD763 /* SigningProbeTests.xctest */,
+				002E439230826345008DD763 /* SigningProbeUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		002E437A30826345008DD763 /* SigningProbe */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 002E439A30826345008DD763 /* Build configuration list for PBXNativeTarget "SigningProbe" */;
+			buildPhases = (
+				002E437730826345008DD763 /* Sources */,
+				002E437830826345008DD763 /* Frameworks */,
+				002E437930826345008DD763 /* Resources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				002E437D30826345008DD763 /* SigningProbe */,
+			);
+			name = SigningProbe;
+			productName = SigningProbe;
+			productReference = 002E437B30826345008DD763 /* SigningProbe.app */;
+			productType = "com.apple.product-type.application";
+		};
+		002E438730826345008DD763 /* SigningProbeTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 002E439D30826345008DD763 /* Build configuration list for PBXNativeTarget "SigningProbeTests" */;
+			buildPhases = (
+				002E438430826345008DD763 /* Sources */,
+				002E438530826345008DD763 /* Frameworks */,
+				002E438630826345008DD763 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				002E438A30826345008DD763 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				002E438B30826345008DD763 /* SigningProbeTests */,
+			);
+			name = SigningProbeTests;
+			productName = SigningProbeTests;
+			productReference = 002E438830826345008DD763 /* SigningProbeTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		002E439130826345008DD763 /* SigningProbeUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 002E43A030826345008DD763 /* Build configuration list for PBXNativeTarget "SigningProbeUITests" */;
+			buildPhases = (
+				002E438E30826345008DD763 /* Sources */,
+				002E438F30826345008DD763 /* Frameworks */,
+				002E439030826345008DD763 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				002E439430826345008DD763 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				002E439530826345008DD763 /* SigningProbeUITests */,
+			);
+			name = SigningProbeUITests;
+			productName = SigningProbeUITests;
+			productReference = 002E439230826345008DD763 /* SigningProbeUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		002E437330826345008DD763 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					002E437A30826345008DD763 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					002E438730826345008DD763 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = 002E437A30826345008DD763;
+					};
+					002E439130826345008DD763 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = 002E437A30826345008DD763;
+					};
+				};
+			};
+			buildConfigurationList = 002E437630826345008DD763 /* Build configuration list for PBXProject "SigningProbe" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 002E437230826345008DD763;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 002E437C30826345008DD763 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				002E437A30826345008DD763 /* SigningProbe */,
+				002E438730826345008DD763 /* SigningProbeTests */,
+				002E439130826345008DD763 /* SigningProbeUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		002E437930826345008DD763 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		002E438630826345008DD763 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		002E439030826345008DD763 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		002E437730826345008DD763 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		002E438430826345008DD763 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		002E438E30826345008DD763 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		002E438A30826345008DD763 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 002E437A30826345008DD763 /* SigningProbe */;
+			targetProxy = 002E438930826345008DD763 /* PBXContainerItemProxy */;
+		};
+		002E439430826345008DD763 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 002E437A30826345008DD763 /* SigningProbe */;
+			targetProxy = 002E439330826345008DD763 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		002E439830826345008DD763 /* Debug configuration for PBXProject "SigningProbe" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = appletvos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Debug;
+		};
+		002E439930826345008DD763 /* Release configuration for PBXProject "SigningProbe" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = appletvos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		002E439B30826345008DD763 /* Debug configuration for PBXNativeTarget "SigningProbe" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.reacttube.community.renewalprobe;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		002E439C30826345008DD763 /* Release configuration for PBXNativeTarget "SigningProbe" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.reacttube.community.renewalprobe;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+		002E439E30826345008DD763 /* Debug configuration for PBXNativeTarget "SigningProbeTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.reacttube.community.renewalprobeTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SigningProbe.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SigningProbe";
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Debug;
+		};
+		002E439F30826345008DD763 /* Release configuration for PBXNativeTarget "SigningProbeTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.reacttube.community.renewalprobeTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SigningProbe.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SigningProbe";
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Release;
+		};
+		002E43A130826345008DD763 /* Debug configuration for PBXNativeTarget "SigningProbeUITests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.reacttube.community.renewalprobeUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = SigningProbe;
+			};
+			name = Debug;
+		};
+		002E43A230826345008DD763 /* Release configuration for PBXNativeTarget "SigningProbeUITests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.reacttube.community.renewalprobeUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = SigningProbe;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		002E437630826345008DD763 /* Build configuration list for PBXProject "SigningProbe" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				002E439830826345008DD763 /* Debug configuration for PBXProject "SigningProbe" */,
+				002E439930826345008DD763 /* Release configuration for PBXProject "SigningProbe" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		002E439A30826345008DD763 /* Build configuration list for PBXNativeTarget "SigningProbe" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				002E439B30826345008DD763 /* Debug configuration for PBXNativeTarget "SigningProbe" */,
+				002E439C30826345008DD763 /* Release configuration for PBXNativeTarget "SigningProbe" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		002E439D30826345008DD763 /* Build configuration list for PBXNativeTarget "SigningProbeTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				002E439E30826345008DD763 /* Debug configuration for PBXNativeTarget "SigningProbeTests" */,
+				002E439F30826345008DD763 /* Release configuration for PBXNativeTarget "SigningProbeTests" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		002E43A030826345008DD763 /* Build configuration list for PBXNativeTarget "SigningProbeUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				002E43A130826345008DD763 /* Debug configuration for PBXNativeTarget "SigningProbeUITests" */,
+				002E43A230826345008DD763 /* Release configuration for PBXNativeTarget "SigningProbeUITests" */,
+			);
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 002E437330826345008DD763 /* Project object */;
+	validationLevel = 1;
+}

@@ -1,0 +1,201 @@
+import {CompositeScreenProps} from "@react-navigation/native";
+import {NativeStackScreenProps} from "@react-navigation/native-stack";
+import React, {useCallback} from "react";
+import {Platform, ScrollView, StyleSheet, View} from "react-native";
+import {useSafeAreaInsets} from "react-native-safe-area-context";
+
+import SettingsItem, {
+  SettingsButton,
+} from "../components/settings/SettingsItem";
+import SettingsSection from "../components/settings/SettingsSection";
+import {getLoudnessNormalizationLabel} from "../components/settings/screens/LoudnessNormalizationSelector";
+import {getPlayerResolutionLabel} from "../components/settings/screens/PlayerResolutionSelector";
+import {getPlayerTypeLabel} from "../components/settings/screens/PlayerSelector";
+import {useAppData} from "../context/AppDataContext";
+import {RootStackParamList} from "../navigation/RootStackNavigator";
+import {SettingsStackParamList} from "../navigation/SettingsNavigator";
+import {parseLanguage} from "../utils/YTLanguages";
+
+import {useAccountContext} from "@/context/AccountContext";
+import {useYoutubeTVContext} from "@/context/YoutubeContext";
+import {siriSupported} from "@/hooks/siri/useSiriSettings";
+import {useTranslation} from "@/localization";
+import {AppText} from "@/ui/components";
+import {useAppTheme} from "@/ui/theme";
+import {parseVideoQuality, videoQualityLabel} from "@/utils/VideoQuality";
+import {setTopShelfRecommendationsEnabled} from "@/utils/topShelf";
+
+type Props = CompositeScreenProps<
+  NativeStackScreenProps<SettingsStackParamList, "Root">,
+  NativeStackScreenProps<RootStackParamList, "SettingsScreen">
+>;
+
+export default function SettingsScreen({navigation}: Props) {
+  const {appSettings, updateSettings} = useAppData();
+  const {logout, clearAllData, activeChannelName} = useAccountContext();
+  const signedIn = !!useYoutubeTVContext()?.session.logged_in;
+  const {language, t} = useTranslation();
+  const {theme} = useAppTheme();
+  const insets = useSafeAreaInsets();
+  const qualityLabel = videoQualityLabel(parseVideoQuality(appSettings), {
+    short: true,
+  });
+  const topShelfEnabled = appSettings.topShelfEnabled !== false;
+  const updateTopShelfEnabled = (enabled: boolean) => {
+    updateSettings({topShelfEnabled: enabled});
+    setTopShelfRecommendationsEnabled(enabled);
+  };
+
+  const navigate = useCallback<(typeof navigation)["navigate"]>(
+    (args: any) => {
+      if (Platform.isTV) {
+        return navigation.navigate(args);
+      } else {
+        // @ts-ignore
+        return navigation.navigate("SettingsScreen", {screen: args});
+      }
+    },
+    [navigation],
+  );
+
+  return (
+    // The list outgrew small phones, so it scrolls; the bottom inset keeps
+    // the last buttons clear of the home indicator.
+    <ScrollView
+      contentContainerStyle={{paddingBottom: insets.bottom + 16}}
+      style={styles.containerStyle}>
+      <SettingsSection sectionTitle={t("settings.general")}>
+        <SettingsItem
+          icon={"globe"}
+          iconBackground={theme.colors.brand}
+          label={t("settings.uiLanguage")}
+          value={t(
+            language === "en"
+              ? "settings.language.english"
+              : language === "de"
+                ? "settings.language.german"
+                : "settings.language.russian",
+          )}
+          onPress={() => navigate("UILanguageSelector")}
+        />
+        <SettingsItem
+          icon={"globe"}
+          iconBackground={theme.colors.warning}
+          label={t("settings.contentLanguage")}
+          value={parseLanguage(appSettings).label}
+          onPress={() => navigate("LanguageSelector")}
+        />
+        {Platform.OS === "ios" && Platform.isTV ? (
+          <View style={styles.topShelfRow}>
+            <SettingsItem
+              icon={"tv"}
+              iconBackground={theme.colors.brand}
+              label={t("settings.topShelf.enabled")}
+              value={
+                topShelfEnabled
+                  ? t("settings.value.true")
+                  : t("settings.value.false")
+              }
+              onPress={() => updateTopShelfEnabled(!topShelfEnabled)}
+            />
+            <AppText
+              color={"textSecondary"}
+              style={styles.topShelfHint}
+              variant={"bodySmall"}>
+              {t("settings.topShelf.hint")}
+            </AppText>
+          </View>
+        ) : null}
+        <SettingsItem
+          icon={"globe"}
+          iconBackground={theme.colors.brand}
+          label={t("settings.videoPlayer")}
+          value={t(getPlayerTypeLabel(appSettings))}
+          onPress={() => navigate("PlayerSelector")}
+        />
+        <SettingsItem
+          icon={"globe"}
+          iconBackground={theme.colors.warning}
+          label={t("settings.playbackSource")}
+          value={t(getPlayerResolutionLabel(appSettings))}
+          onPress={() => navigate("PlayerResolutionSelector")}
+        />
+        <SettingsItem
+          icon={"globe"}
+          iconBackground={theme.colors.warning}
+          label={t("settings.videoQuality")}
+          value={t(qualityLabel.key, qualityLabel.values)}
+          onPress={() => navigate("VideoQualitySelector")}
+        />
+        <SettingsItem
+          icon={"globe"}
+          iconBackground={theme.colors.warning}
+          label={t("settings.historyEnabled")}
+          value={t(
+            appSettings.trackingEnabled
+              ? "settings.value.true"
+              : "settings.value.false",
+          )}
+          onPress={() => navigate("TrackingSelector")}
+        />
+        <SettingsItem
+          icon={"volume-2"}
+          iconBackground={theme.colors.success}
+          label={t("settings.loudnessNormalization")}
+          value={t(getLoudnessNormalizationLabel(appSettings))}
+          onPress={() => navigate("LoudnessNormalizationSelector")}
+        />
+        {siriSupported ? (
+          <SettingsItem
+            icon={"mic"}
+            iconBackground={theme.colors.brand}
+            label={t("settings.siri")}
+            value={t(
+              appSettings.siriPlaybackEnabled
+                ? "settings.value.true"
+                : "settings.value.false",
+            )}
+            onPress={() => navigate("SiriSettings")}
+          />
+        ) : null}
+        {signedIn ? (
+          <SettingsItem
+            icon={"user"}
+            iconBackground={theme.colors.brand}
+            label={t("settings.channel")}
+            value={activeChannelName ?? t("settings.channel.primaryAccount")}
+            onPress={() => navigate("ChannelSelector")}
+          />
+        ) : null}
+        <SettingsItem
+          icon={"activity"}
+          iconBackground={theme.colors.success}
+          label={t("settings.playbackDiagnostics")}
+          value={""}
+          onPress={() => navigate("PlaybackDiagnostics")}
+        />
+        <SettingsButton
+          label={t("settings.clearAll")}
+          onPress={() => clearAllData()}
+        />
+        <SettingsButton label={t("settings.logout")} onPress={() => logout()} />
+      </SettingsSection>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  containerStyle: {
+    flex: 1,
+  },
+  topShelfRow: {
+    marginBottom: 16,
+  },
+  topShelfHint: {
+    marginTop: 6,
+    paddingHorizontal: 16,
+  },
+  checkBoxStyle: {
+    flex: 1,
+  },
+});

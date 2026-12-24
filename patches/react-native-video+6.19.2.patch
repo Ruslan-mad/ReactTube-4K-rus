@@ -1,0 +1,881 @@
+diff --git a/node_modules/react-native-video/android/gradle.properties b/node_modules/react-native-video/android/gradle.properties
+index d29fa1a..e54f9cc 100644
+--- a/node_modules/react-native-video/android/gradle.properties
++++ b/node_modules/react-native-video/android/gradle.properties
+@@ -4,7 +4,7 @@ RNVideo_targetSdkVersion=35
+ RNVideo_compileSdkVersion=35
+ RNVideo_ndkversion=27.1.12297006
+ RNVideo_buildToolsVersion=35.0.0
+-RNVideo_media3Version=1.8.0
++RNVideo_media3Version=1.9.2
+ RNVideo_useExoplayerIMA=false
+ RNVideo_useExoplayerRtsp=false
+ RNVideo_useExoplayerSmoothStreaming=true
+diff --git a/node_modules/react-native-video/android/src/main/java/com/brentvatne/common/api/Source.kt b/node_modules/react-native-video/android/src/main/java/com/brentvatne/common/api/Source.kt
+index e9cf5ab..d2099f9 100644
+--- a/node_modules/react-native-video/android/src/main/java/com/brentvatne/common/api/Source.kt
++++ b/node_modules/react-native-video/android/src/main/java/com/brentvatne/common/api/Source.kt
+@@ -273,7 +273,10 @@ class Source {
+                     lowerCaseUri == "content" ||
+                     lowerCaseUri == "file" ||
+                     lowerCaseUri == "rtsp" ||
+-                    lowerCaseUri == "asset"
++                    lowerCaseUri == "asset" ||
++                    // Inline HLS masters built by the app (generated or
++                    // quality-pinned manifests); DefaultDataSource reads them.
++                    lowerCaseUri == "data"
+                 )
+         }
+     }
+diff --git a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java
+index e16ac96..01285bc 100644
+--- a/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java
++++ b/node_modules/react-native-video/android/src/main/java/com/brentvatne/exoplayer/ReactExoplayerView.java
+@@ -58,6 +58,7 @@ import androidx.media3.datasource.DataSpec;
+ import androidx.media3.datasource.DefaultDataSource;
+ import androidx.media3.datasource.HttpDataSource;
+ import androidx.media3.exoplayer.DefaultLoadControl;
++import androidx.media3.exoplayer.LoadControl;
+ import androidx.media3.exoplayer.DefaultRenderersFactory;
+ import androidx.media3.exoplayer.ExoPlayer;
+ import androidx.media3.exoplayer.dash.DashMediaSource;
+@@ -167,6 +168,11 @@ public class ReactExoplayerView extends FrameLayout implements
+         AdErrorEvent.AdErrorListener {
+ 
+     public static final double DEFAULT_MAX_HEAP_ALLOCATION_PERCENT = 1;
++
++    private static int bufferValue(int configured, int fallback) {
++        return configured != BufferConfig.Companion.getBufferConfigPropUnsetInt() ? configured : fallback;
++    }
++
+     public static final double DEFAULT_MIN_BUFFER_MEMORY_RESERVE = 0;
+ 
+     private static final String TAG = "ReactExoplayerView";
+@@ -565,24 +571,22 @@ public class ReactExoplayerView extends FrameLayout implements
+         private final int availableHeapInBytes;
+         private final Runtime runtime;
+         public RNVLoadControl(DefaultAllocator allocator, BufferConfig config) {
++            // media3 1.9 removed the constructor without local-playback
++            // thresholds. Local playback reuses the configured values so the
++            // buffering behaves exactly as it did before.
+             super(allocator,
+-                    config.getMinBufferMs() != BufferConfig.Companion.getBufferConfigPropUnsetInt()
+-                            ? config.getMinBufferMs()
+-                            : DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+-                    config.getMaxBufferMs() != BufferConfig.Companion.getBufferConfigPropUnsetInt()
+-                            ? config.getMaxBufferMs()
+-                            : DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+-                    config.getBufferForPlaybackMs() != BufferConfig.Companion.getBufferConfigPropUnsetInt()
+-                            ? config.getBufferForPlaybackMs()
+-                            : DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS ,
+-                    config.getBufferForPlaybackAfterRebufferMs() != BufferConfig.Companion.getBufferConfigPropUnsetInt()
+-                            ? config.getBufferForPlaybackAfterRebufferMs()
+-                            : DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
++                    bufferValue(config.getMinBufferMs(), DefaultLoadControl.DEFAULT_MIN_BUFFER_MS),
++                    bufferValue(config.getMinBufferMs(), DefaultLoadControl.DEFAULT_MIN_BUFFER_MS),
++                    bufferValue(config.getMaxBufferMs(), DefaultLoadControl.DEFAULT_MAX_BUFFER_MS),
++                    bufferValue(config.getMaxBufferMs(), DefaultLoadControl.DEFAULT_MAX_BUFFER_MS),
++                    bufferValue(config.getBufferForPlaybackMs(), DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS),
++                    bufferValue(config.getBufferForPlaybackMs(), DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS),
++                    bufferValue(config.getBufferForPlaybackAfterRebufferMs(), DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS),
++                    bufferValue(config.getBufferForPlaybackAfterRebufferMs(), DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS),
+                     -1,
+                     true,
+-                    config.getBackBufferDurationMs() != BufferConfig.Companion.getBufferConfigPropUnsetInt()
+-                            ? config.getBackBufferDurationMs()
+-                            : DefaultLoadControl.DEFAULT_BACK_BUFFER_DURATION_MS,
++                    true,
++                    bufferValue(config.getBackBufferDurationMs(), DefaultLoadControl.DEFAULT_BACK_BUFFER_DURATION_MS),
+                     DefaultLoadControl.DEFAULT_RETAIN_BACK_BUFFER_FROM_KEYFRAME);
+             runtime = Runtime.getRuntime();
+             ActivityManager activityManager = (ActivityManager) themedReactContext.getSystemService(ThemedReactContext.ACTIVITY_SERVICE);
+@@ -593,13 +597,13 @@ public class ReactExoplayerView extends FrameLayout implements
+         }
+ 
+         @Override
+-        public boolean shouldContinueLoading(long playbackPositionUs, long bufferedDurationUs, float playbackSpeed) {
++        public boolean shouldContinueLoading(LoadControl.Parameters parameters) {
+             if (bufferingStrategy == BufferingStrategy.BufferingStrategyEnum.DisableBuffering) {
+                 return false;
+             } else if (bufferingStrategy == BufferingStrategy.BufferingStrategyEnum.DependingOnMemory) {
+                 // The goal of this algorithm is to pause video loading (increasing the buffer)
+                 // when available memory on device become low.
+-                int loadedBytes = getAllocator().getTotalBytesAllocated();
++                int loadedBytes = getAllocator(parameters.playerId).getTotalBytesAllocated();
+                 boolean isHeapReached = availableHeapInBytes > 0 && loadedBytes >= availableHeapInBytes;
+                 if (isHeapReached) {
+                     return false;
+@@ -610,7 +614,7 @@ public class ReactExoplayerView extends FrameLayout implements
+                         ? source.getBufferConfig().getMinBufferMemoryReservePercent()
+                         : ReactExoplayerView.DEFAULT_MIN_BUFFER_MEMORY_RESERVE;
+                 long reserveMemory = (long) minBufferMemoryReservePercent * runtime.maxMemory();
+-                long bufferedMs = bufferedDurationUs / (long) 1000;
++                long bufferedMs = parameters.bufferedDurationUs / (long) 1000;
+                 if (reserveMemory > freeMemory && bufferedMs > 2000) {
+                     // We don't have enough memory in reserve so we stop buffering to allow other components to use it instead
+                     return false;
+@@ -622,7 +626,7 @@ public class ReactExoplayerView extends FrameLayout implements
+                 }
+             }
+             // "default" case or normal case for "DependingOnMemory"
+-            return super.shouldContinueLoading(playbackPositionUs, bufferedDurationUs, playbackSpeed);
++            return super.shouldContinueLoading(parameters);
+         }
+     }
+ 
+@@ -1001,6 +1005,12 @@ public class ReactExoplayerView extends FrameLayout implements
+         }
+     }
+ 
++    private static boolean isHlsDataUri(Uri uri) {
++        String value = uri.toString();
++        return value.regionMatches(true, 0, "data:application/vnd.apple.mpegurl", 0, 34)
++                || value.regionMatches(true, 0, "data:application/x-mpegurl", 0, 26);
++    }
++
+     private MediaSource buildMediaSource(Uri uri, String overrideExtension, DrmSessionManager drmSessionManager, long cropStartMs, long cropEndMs) {
+         if (uri == null) {
+             throw new IllegalStateException("Invalid video uri");
+@@ -1008,6 +1018,9 @@ public class ReactExoplayerView extends FrameLayout implements
+         int type;
+         if ("rtsp".equals(overrideExtension)) {
+             type = CONTENT_TYPE_RTSP;
++        } else if (isHlsDataUri(uri)) {
++            // A data: URI has no file extension to infer the type from.
++            type = CONTENT_TYPE_HLS;
+         } else {
+             type = Util.inferContentType(!TextUtils.isEmpty(overrideExtension) ? "." + overrideExtension
+                     : uri.getLastPathSegment());
+diff --git a/node_modules/react-native-video/ios/Video/Features/RCTPlayerObserver.swift b/node_modules/react-native-video/ios/Video/Features/RCTPlayerObserver.swift
+index 339932f..c54bcec 100644
+--- a/node_modules/react-native-video/ios/Video/Features/RCTPlayerObserver.swift
++++ b/node_modules/react-native-video/ios/Video/Features/RCTPlayerObserver.swift
+@@ -27,6 +27,7 @@ protocol RCTPlayerObserverHandler: RCTPlayerObserverHandlerObjc {
+     func handleExternalPlaybackActiveChange(player: AVPlayer, change: NSKeyValueObservedChange<Bool>)
+     func handleViewControllerOverlayViewFrameChange(overlayView: UIView, change: NSKeyValueObservedChange<CGRect>)
+     func handleTracksChange(playerItem: AVPlayerItem, change: NSKeyValueObservedChange<[AVPlayerItemTrack]>)
++    func handlePresentationSizeChange(playerItem: AVPlayerItem, change: NSKeyValueObservedChange<CGSize>)
+     func handleLegibleOutput(strings: [NSAttributedString])
+     func handlePictureInPictureEnter()
+     func handlePictureInPictureExit()
+@@ -114,6 +115,7 @@ class RCTPlayerObserver: NSObject, AVPlayerItemMetadataOutputPushDelegate, AVPla
+     private var _playerLayerReadyForDisplayObserver: NSKeyValueObservation?
+     private var _playerViewControllerOverlayFrameObserver: NSKeyValueObservation?
+     private var _playerTracksObserver: NSKeyValueObservation?
++    private var _playerPresentationSizeObserver: NSKeyValueObservation?
+     private var _restoreUserInterfaceForPIPStopCompletionHandler: ((Bool) -> Void)?
+ 
+     deinit {
+@@ -178,6 +180,13 @@ class RCTPlayerObserver: NSObject, AVPlayerItemMetadataOutputPushDelegate, AVPla
+             options: [.new, .old],
+             changeHandler: _handlers.handleTracksChange
+         )
++
++        // HLS variant switches change the rendered size without a new load event.
++        _playerPresentationSizeObserver = playerItem.observe(
++            \.presentationSize,
++            options: [.new],
++            changeHandler: _handlers.handlePresentationSizeChange
++        )
+     }
+ 
+     func removePlayerItemObservers() {
+@@ -186,6 +195,7 @@ class RCTPlayerObserver: NSObject, AVPlayerItemMetadataOutputPushDelegate, AVPla
+         _playerPlaybackLikelyToKeepUpObserver?.invalidate()
+         _playerTimedMetadataObserver?.invalidate()
+         _playerTracksObserver?.invalidate()
++        _playerPresentationSizeObserver?.invalidate()
+     }
+ 
+     func addPlayerViewControllerObservers() {
+diff --git a/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift b/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift
+index 8788d83..6407ab0 100644
+--- a/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift
++++ b/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift
+@@ -8,18 +8,20 @@ import Foundation
+ 
+ #if os(tvOS)
+     enum RCTVideoTVUtils {
+-        static func makeNavigationMarkerGroups(_ chapters: [Chapter]) -> [AVNavigationMarkersGroup] {
++        /// Builds the chapter markers. `artwork` maps a chapter image URI to its
++        /// loaded image data; chapters whose image is not in it get no artwork.
++        static func makeNavigationMarkerGroups(_ chapters: [Chapter], artwork: [String: Data] = [:]) -> [AVNavigationMarkersGroup] {
+             var metadataGroups = [AVTimedMetadataGroup]()
+ 
+             // Iterate over the defined chapters and build a timed metadata group object for each.
+             for chapter in chapters {
+-                metadataGroups.append(makeTimedMetadataGroup(for: chapter))
++                metadataGroups.append(makeTimedMetadataGroup(for: chapter, artwork: artwork))
+             }
+ 
+             return [AVNavigationMarkersGroup(title: nil, timedNavigationMarkers: metadataGroups)]
+         }
+ 
+-        static func makeTimedMetadataGroup(for chapter: Chapter) -> AVTimedMetadataGroup {
++        static func makeTimedMetadataGroup(for chapter: Chapter, artwork: [String: Data]) -> AVTimedMetadataGroup {
+             var metadata = [AVMetadataItem]()
+ 
+             // Create a metadata item that contains the chapter title.
+@@ -33,16 +35,40 @@ import Foundation
+             let timeRange = CMTimeRangeFromTimeToTime(start: startTime, end: endTime)
+ 
+             // Image
+-            if let imgUri = chapter.uri,
+-               let uri = URL(string: imgUri),
+-               let imgData = try? Data(contentsOf: uri),
+-               let image = UIImage(data: imgData),
+-               let pngData = image.pngData() {
+-                let imageItem = RCTVideoUtils.createMetadataItem(for: .commonIdentifierArtwork, value: pngData)
++            if let imgUri = chapter.uri, let imageData = artwork[imgUri] {
++                let imageItem = RCTVideoUtils.createMetadataItem(for: .commonIdentifierArtwork, value: imageData)
+                 metadata.append(imageItem)
+             }
+ 
+             return AVTimedMetadataGroup(items: metadata, timeRange: timeRange)
+         }
++
++        /// Loads all chapter images in parallel. The images used to be fetched
++        /// one after another while the player item was prepared, which held
++        /// back the start of playback by one request per chapter.
++        static func loadChapterArtwork(_ chapters: [Chapter]) async -> [String: Data] {
++            let uris = Set(chapters.compactMap(\.uri))
++
++            return await withTaskGroup(of: (String, Data?).self) { group in
++                for imgUri in uris {
++                    group.addTask {
++                        guard let url = URL(string: imgUri),
++                              let (data, _) = try? await URLSession.shared.data(from: url),
++                              let pngData = UIImage(data: data)?.pngData() else {
++                            return (imgUri, nil)
++                        }
++                        return (imgUri, pngData)
++                    }
++                }
++
++                var artwork = [String: Data]()
++                for await (imgUri, data) in group {
++                    if let data {
++                        artwork[imgUri] = data
++                    }
++                }
++                return artwork
++            }
++        }
+     }
+ #endif
+diff --git a/node_modules/react-native-video/ios/Video/RCTVideo.swift b/node_modules/react-native-video/ios/Video/RCTVideo.swift
+index 5f2f5f6..039ef7e 100644
+--- a/node_modules/react-native-video/ios/Video/RCTVideo.swift
++++ b/node_modules/react-native-video/ios/Video/RCTVideo.swift
+@@ -63,6 +63,13 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+     var _showNotificationControls = false
+     // Buffer last bitrate value received. Initialized to -2 to ensure -1 (sometimes reported by AVPlayer) is not missed
+     private var _lastBitrate = -2.0
++    private var _lastPresentationSize = CGSize.zero
++    private var _didWriteHDRPlaybackStatus = false
++    @objc var appliesPreferredDisplayCriteriaAutomatically = false
++    #if os(tvOS)
++        private var _lastNativeMetadataSize = CGSize.zero
++        private var _lastNativeMetadataVideoId: String?
++    #endif
+     private var _enterPictureInPictureOnLeave = false {
+         didSet {
+             if isPictureInPictureActive() { return }
+@@ -558,6 +565,11 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+ 
+         _player?.pause()
+         _playerItem = playerItem
++        _didWriteHDRPlaybackStatus = false
++        _lastPresentationSize = .zero
++        #if os(tvOS)
++            _lastNativeMetadataSize = .zero
++        #endif
+         _playerObserver.playerItem = _playerItem
+         setPreferredForwardBufferDuration(_preferredForwardBufferDuration)
+         setPlaybackRange(playerItem, withCropStart: _source?.cropStart, withCropEnd: _source?.cropEnd)
+@@ -644,6 +656,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+         let initializeSource = {
+             self._source = VideoSource(source)
+ 
++            #if os(tvOS)
++                DispatchQueue.main.async { [weak self] in
++                    self?.writeHDRAttemptStatusIfNeeded()
++                }
++            #endif
++
+             #if USE_GOOGLE_IMA
+                 if self.isDaiSource() {
+                     self.handleDaiSource()
+@@ -682,6 +700,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+                     DebugLog("An error occurred: \(error.localizedDescription)")
+ 
+                     if let self {
++                        #if os(tvOS)
++                            self.writeHDRFailureStatus(for: nil, reason: "source_prepare_failed", error: error)
++                        #endif
+                         self.onVideoError?(["error": error.localizedDescription])
+                         self.isSetSourceOngoing = false
+                         self.applyNextSource()
+@@ -756,7 +777,20 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+ 
+         #if os(tvOS)
+             if let chapters = _chapters {
++                // Markers go up without images so playback is not held back by
++                // them; the artwork is attached to this item once it has loaded.
+                 playerItem.navigationMarkerGroups = RCTVideoTVUtils.makeNavigationMarkerGroups(chapters)
++                if let item = playerItem, chapters.contains(where: { $0.uri != nil }) {
++                    // Holding the item until the images arrive is harmless; a
++                    // replaced item just receives artwork nobody sees.
++                    Task.detached(priority: .utility) { [item] in
++                        let artwork = await RCTVideoTVUtils.loadChapterArtwork(chapters)
++                        guard !artwork.isEmpty else { return }
++                        await MainActor.run {
++                            item.navigationMarkerGroups = RCTVideoTVUtils.makeNavigationMarkerGroups(chapters, artwork: artwork)
++                        }
++                    }
++                }
+             }
+         #endif
+ 
+@@ -1198,6 +1232,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+     func createPlayerViewController(player: AVPlayer) -> RCTVideoPlayerViewController {
+         let viewController = RCTVideoPlayerViewController()
+         viewController.showsPlaybackControls = self._controls
++        #if os(tvOS)
++            if appliesPreferredDisplayCriteriaAutomatically {
++                // tvOS still honors the asset hint only when the user's display settings allow it.
++                viewController.appliesPreferredDisplayCriteriaAutomatically = true
++            }
++        #endif
+         #if !os(tvOS)
+             viewController.updatesNowPlayingInfoCenter = false
+         #endif
+@@ -1494,8 +1534,194 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+ 
+     func handleTimeUpdate(time _: CMTime) {
+         sendProgressUpdate()
++        #if os(tvOS)
++            writeHDRPlaybackStatusIfReady()
++        #endif
+     }
+ 
++    #if os(tvOS)
++        private func writeHDRPlaybackStatusIfReady() {
++        guard !_didWriteHDRPlaybackStatus,
++              let player = _player,
++              let item = _playerItem,
++              player.currentTime().seconds >= 3,
++              player.timeControlStatus == .playing,
++              item.status == .readyToPlay else { return }
++        guard shouldWriteVP9Diagnostics else { return }
++
++        guard let status = nativeVP9PlaybackStatus(for: item, player: player) else { return }
++        writeNativeHDRJSON(status, filename: "reacttube-hdr-status.json")
++        _didWriteHDRPlaybackStatus = true
++        }
++
++        private var vp9DataMaster: (manifest: String, hasProfile2: Bool?, extendedCodec: Bool?, rangeCode: String?, sourceKind: String)? {
++            guard let uri = _source?.uri,
++                  uri.lowercased().hasPrefix("data:application/vnd.apple.mpegurl,"),
++                  let comma = uri.firstIndex(of: ",")
++            else { return nil }
++            let encodedMaster = String(uri[uri.index(after: comma)...])
++            let master = encodedMaster.removingPercentEncoding ?? encodedMaster
++            let rangeCode = hdrRangeCode(in: master)
++            guard let codecsLine = master.components(separatedBy: .newlines).first(where: {
++                $0.range(of: "CODECS=", options: .caseInsensitive) != nil
++            }) else {
++                guard appliesPreferredDisplayCriteriaAutomatically, rangeCode == "PQ" else { return nil }
++                return (manifest: master, hasProfile2: nil, extendedCodec: nil, rangeCode: rangeCode, sourceKind: "data_uri_pq_no_codecs")
++            }
++            guard let codecsStart = codecsLine.range(of: "CODECS=", options: .caseInsensitive) else { return nil }
++            let encodedCodecs = codecsLine[codecsStart.upperBound...]
++            let codecs = encodedCodecs
++                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
++                .components(separatedBy: "\"")
++                .first ?? ""
++            guard let vp9Codec = codecs.split(separator: ",").first(where: {
++                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("vp09.")
++            })?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
++            let parts = vp9Codec.split(separator: ".")
++            return (
++                manifest: master,
++                hasProfile2: parts.count > 1 && parts[1] == "02",
++                extendedCodec: parts.count > 4,
++                rangeCode: rangeCode,
++                sourceKind: "data_uri_vp9"
++            )
++        }
++
++        private var shouldWriteVP9Diagnostics: Bool {
++            guard _controls || appliesPreferredDisplayCriteriaAutomatically || _playerViewController != nil else {
++                return false
++            }
++            guard let master = vp9DataMaster else { return false }
++            return master.hasProfile2 != nil || (master.sourceKind == "data_uri_pq_no_codecs" && appliesPreferredDisplayCriteriaAutomatically)
++        }
++
++        private func writeHDRAttemptStatusIfNeeded() {
++            guard let master = vp9DataMaster,
++                  _controls || appliesPreferredDisplayCriteriaAutomatically || _playerViewController != nil
++            else { return }
++
++            var status: [String: Any] = [
++                "timestamp": Date().timeIntervalSince1970,
++                "sourceKind": master.sourceKind,
++                "matchEnabled": window?.avDisplayManager.isDisplayCriteriaMatchingEnabled ?? false,
++                "autoCriteriaRequested": appliesPreferredDisplayCriteriaAutomatically,
++                "isEligible": AVPlayer.eligibleForHDRPlayback,
++            ]
++            if let hasProfile2 = master.hasProfile2 { status["hasVP9Profile2"] = hasProfile2 }
++            if let extendedCodec = master.extendedCodec { status["extendedCodec"] = extendedCodec }
++            if let rangeCode = master.rangeCode {
++                status["manifestRangeCode"] = rangeCode
++            }
++            writeNativeHDRJSON(status, filename: "reacttube-hdr-attempt.json")
++        }
++
++        private func hdrRangeCode(in master: String) -> String? {
++            guard let rangeStart = master.range(of: "VIDEO-RANGE=", options: .caseInsensitive) else { return nil }
++            let value = master[rangeStart.upperBound...]
++                .components(separatedBy: CharacterSet(charactersIn: ",\"'\r\n"))
++                .first?
++                .trimmingCharacters(in: .whitespacesAndNewlines)
++                .uppercased()
++            guard let value, ["PQ", "HLG", "SDR"].contains(value) else { return nil }
++            return value
++        }
++
++        private func nativeVP9PlaybackStatus(for item: AVPlayerItem?, player: AVPlayer?) -> [String: Any]? {
++            guard shouldWriteVP9Diagnostics else { return nil }
++            let readyForDisplay = _playerViewController?.isReadyForDisplay ?? _playerLayer?.isReadyForDisplay ?? false
++            let videoTrack = item?.tracks.first(where: { $0.assetTrack?.mediaType == .video })?.assetTrack
++            let presentationSize = item?.presentationSize ?? .zero
++            let trackSize = videoTrack?.naturalSize ?? .zero
++            let width = presentationSize.width > 0 ? presentationSize.width : trackSize.width
++            let height = presentationSize.height > 0 ? presentationSize.height : trackSize.height
++            let frameRate = videoTrack?.nominalFrameRate ?? 0
++            var codec = "unknown"
++            var colorTransfer = "unknown"
++
++            if let rawDescription = videoTrack?.formatDescriptions.first {
++                let description = rawDescription as! CMFormatDescription
++                let subtype = CMFormatDescriptionGetMediaSubType(description)
++                let bytes = [
++                    UInt8((subtype >> 24) & 0xFF), UInt8((subtype >> 16) & 0xFF),
++                    UInt8((subtype >> 8) & 0xFF), UInt8(subtype & 0xFF),
++                ]
++                if let fourCC = String(bytes: bytes, encoding: .ascii),
++                   fourCC.unicodeScalars.allSatisfy({ (0x20...0x7E).contains($0.value) }) {
++                    codec = fourCC
++                } else {
++                    codec = String(format: "%08X", subtype)
++                }
++                if let extensions = CMFormatDescriptionGetExtensions(description) as NSDictionary?,
++                   let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String {
++                    if transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) {
++                        colorTransfer = "PQ"
++                    } else if transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) {
++                        colorTransfer = "HLG"
++                    } else {
++                        colorTransfer = "SDR"
++                    }
++                }
++            }
++
++            let duration = item?.duration.seconds ?? -1
++            let master = vp9DataMaster
++            var status: [String: Any] = [
++                "timestamp": Date().timeIntervalSince1970,
++                "sourceKind": master?.sourceKind ?? "unknown",
++                "isPlaying": player?.timeControlStatus == .playing,
++                "itemReady": item?.status == .readyToPlay,
++                "readyForDisplay": readyForDisplay,
++                "eligibleForHDRPlayback": AVPlayer.eligibleForHDRPlayback,
++                "availableHDRModes": AVPlayer.availableHDRModes.rawValue,
++                "colorTransfer": colorTransfer,
++                "width": width.isFinite ? Int(width.rounded()) : 0,
++                "height": height.isFinite ? Int(height.rounded()) : 0,
++                "nominalFrameRate": frameRate.isFinite ? Double(frameRate) : 0,
++                "codec": codec,
++                "droppedVideoFrames": item?.accessLog()?.events.last?.numberOfDroppedVideoFrames ?? -1,
++                "durationSeconds": duration.isFinite ? duration : -1,
++                "matchEnabled": window?.avDisplayManager.isDisplayCriteriaMatchingEnabled ?? false,
++                "autoCriteriaRequested": appliesPreferredDisplayCriteriaAutomatically,
++            ]
++            if let hasProfile2 = master?.hasProfile2 { status["hasVP9Profile2"] = hasProfile2 }
++            if let extendedCodec = master?.extendedCodec { status["extendedCodec"] = extendedCodec }
++            if let rangeCode = master?.rangeCode { status["manifestRangeCode"] = rangeCode }
++            return status
++        }
++
++        private func writeHDRFailureStatus(for item: AVPlayerItem?, reason: String, error: Error? = nil) {
++            guard shouldWriteVP9Diagnostics else { return }
++            let reportedError = error as NSError?
++            let itemError = item?.error as NSError?
++            let underlyingError = itemError?.userInfo[NSUnderlyingErrorKey] as? NSError
++            let readyForDisplay = _playerViewController?.isReadyForDisplay ?? _playerLayer?.isReadyForDisplay ?? false
++            let player = _player
++            let duration = item?.duration.seconds ?? -1
++            var status = nativeVP9PlaybackStatus(for: item, player: player) ?? [:]
++            status.merge([
++                "timestamp": Date().timeIntervalSince1970,
++                "reason": reason,
++                "itemStatusCode": item?.status.rawValue ?? -1,
++                "isPlaying": player?.timeControlStatus == .playing,
++                "itemReady": item?.status == .readyToPlay,
++                "readyForDisplay": readyForDisplay,
++                "errorCode": reportedError?.code ?? itemError?.code ?? -1,
++                "itemErrorCode": itemError?.code ?? -1,
++                "underlyingErrorCode": underlyingError?.code ?? -1,
++                "errorLogStatusCode": item?.errorLog()?.events.last?.errorStatusCode ?? -1,
++                "durationSeconds": duration.isFinite ? duration : -1,
++            ]) { _, new in new }
++            writeNativeHDRJSON(status, filename: "reacttube-hdr-failure.json")
++        }
++
++        private func writeNativeHDRJSON(_ object: [String: Any], filename: String) {
++            guard let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
++                  let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
++            else { return }
++            try? data.write(to: cache.appendingPathComponent(filename), options: .atomic)
++        }
++    #endif
++
+     func handleReadyForDisplay(changeObject _: Any, change _: NSKeyValueObservedChange<Bool>) {
+         if _isBuffering {
+             _isBuffering = false
+@@ -1526,12 +1752,21 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+     }
+ 
+     /// Handle player item status change.
+-    func handlePlayerItemStatusChange(playerItem _: AVPlayerItem, change _: NSKeyValueObservedChange<AVPlayerItem.Status>) {
++    func handlePlayerItemStatusChange(playerItem: AVPlayerItem, change _: NSKeyValueObservedChange<AVPlayerItem.Status>) {
+         guard let _playerItem else {
+             return
+         }
+ 
+         if _playerItem.status == .readyToPlay {
++            #if os(tvOS)
++                if Thread.isMainThread {
++                    updateNativePresentationMetadata(for: playerItem)
++                } else {
++                    DispatchQueue.main.async { [weak self] in
++                        self?.updateNativePresentationMetadata(for: playerItem)
++                    }
++                }
++            #endif
+             handleReadyToPlay()
+         } else if _playerItem.status == .failed {
+             handlePlaybackFailed()
+@@ -1625,6 +1860,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+         }
+ 
+         guard let _playerItem else { return }
++        #if os(tvOS)
++            writeHDRFailureStatus(for: _playerItem, reason: "item_failed")
++        #endif
+         onVideoError?(
+             [
+                 "error": [
+@@ -1744,9 +1982,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+ 
+     @objc
+     func handleDidFailToFinishPlaying(notification: NSNotification!) {
+-        guard onVideoError != nil else { return }
+-
+         let error: NSError! = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
++        let failedItem = notification.object as? AVPlayerItem ?? _playerItem
++        #if os(tvOS)
++            writeHDRFailureStatus(for: failedItem, reason: "failed_to_play_to_end", error: error)
++        #endif
++        guard onVideoError != nil else { return }
+         onVideoError?(
+             [
+                 "error": [
+@@ -1804,10 +2045,87 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+         guard let lastEvent = accessLog.events.last else { return }
+         if lastEvent.indicatedBitrate != _lastBitrate {
+             _lastBitrate = lastEvent.indicatedBitrate
+-            onVideoBandwidthUpdate?(["bitrate": _lastBitrate, "target": reactTag as Any])
++            sendBandwidthUpdate()
+         }
+     }
+ 
++    func handlePresentationSizeChange(playerItem: AVPlayerItem, change _: NSKeyValueObservedChange<CGSize>) {
++        #if os(tvOS)
++            if Thread.isMainThread {
++                updateNativePresentationMetadata(for: playerItem)
++            } else {
++                DispatchQueue.main.async { [weak self] in
++                    self?.updateNativePresentationMetadata(for: playerItem)
++                }
++            }
++        #endif
++        guard onVideoBandwidthUpdate != nil else { return }
++        let size = playerItem.presentationSize
++        guard size.width > 0, size.height > 0, size != _lastPresentationSize else { return }
++        _lastPresentationSize = size
++        sendBandwidthUpdate()
++    }
++
++    // iOS only reported the bitrate before; width/height let JS show the
++    // resolution that is actually rendered after an HLS variant switch.
++    private func sendBandwidthUpdate() {
++        var event: [String: Any] = ["bitrate": max(_lastBitrate, 0), "target": reactTag as Any]
++        let size = _playerItem?.presentationSize ?? .zero
++        if size.width > 0, size.height > 0 {
++            event["width"] = Float(size.width)
++            event["height"] = Float(size.height)
++        }
++        #if os(tvOS)
++            if let item = _playerItem {
++                if Thread.isMainThread {
++                    updateNativePresentationMetadata(for: item)
++                } else {
++                    DispatchQueue.main.async { [weak self] in
++                        self?.updateNativePresentationMetadata(for: item)
++                    }
++                }
++            }
++        #endif
++        onVideoBandwidthUpdate?(event)
++    }
++
++    #if os(tvOS)
++        /// Keep the system AVPlayer controls in sync with the decoded rendition.
++        /// This changes metadata only; it never replaces the source or item.
++        private func updateNativePresentationMetadata(for item: AVPlayerItem) {
++            guard item === _playerItem else { return }
++            let size = item.presentationSize
++            guard size.width > 0, size.height > 0, size != _lastNativeMetadataSize else { return }
++            _lastNativeMetadataSize = size
++
++            let width = Int(size.width.rounded())
++            let height = Int(size.height.rounded())
++            guard width > 0, height > 0 else { return }
++            let resolution = "\(width)×\(height)"
++            let baseSubtitle = _source?.customMetadata?.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++            let subtitle = baseSubtitle.isEmpty ? resolution : "\(baseSubtitle) · \(resolution)"
++
++            var metadata = item.externalMetadata.filter {
++                $0.identifier != .iTunesMetadataTrackSubTitle
++            }
++            let subtitleItem = AVMutableMetadataItem()
++            subtitleItem.identifier = .iTunesMetadataTrackSubTitle
++            subtitleItem.value = subtitle as NSString
++            subtitleItem.extendedLanguageTag = "und"
++            metadata.append(subtitleItem)
++            item.externalMetadata = metadata
++
++            if let activeVideoId = UserDefaults.standard.string(forKey: "ReactTubeActivePlayerVideoID"),
++               !activeVideoId.isEmpty {
++                if activeVideoId != _lastNativeMetadataVideoId {
++                    _lastNativeMetadataVideoId = activeVideoId
++                    UserDefaults.standard.set("", forKey: "ReactTubeTransportResolution")
++                }
++                UserDefaults.standard.set(resolution, forKey: "ReactTubeTransportResolution")
++            }
++        }
++    #endif
++
+     func handleTracksChange(playerItem _: AVPlayerItem, change _: NSKeyValueObservedChange<[AVPlayerItemTrack]>) {
+         guard let source = _source else { return }
+         if onTextTracks != nil {
+@@ -2013,6 +2331,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+             }
+ 
+             _playerItem = playerItem
++            _lastPresentationSize = .zero
++            #if os(tvOS)
++                _lastNativeMetadataSize = .zero
++            #endif
+             _playerObserver.playerItem = _playerItem
+ 
+             setPreferredForwardBufferDuration(_preferredForwardBufferDuration)
+diff --git a/node_modules/react-native-video/ios/Video/RCTVideoManager.m b/node_modules/react-native-video/ios/Video/RCTVideoManager.m
+index 7ec8955..2d587e8 100644
+--- a/node_modules/react-native-video/ios/Video/RCTVideoManager.m
++++ b/node_modules/react-native-video/ios/Video/RCTVideoManager.m
+@@ -54,6 +54,7 @@ RCT_EXPORT_VIEW_PROPERTY(onVideoFullscreenPlayerDidPresent, RCTDirectEventBlock)
+ RCT_EXPORT_VIEW_PROPERTY(onVideoFullscreenPlayerWillDismiss, RCTDirectEventBlock);
+ RCT_EXPORT_VIEW_PROPERTY(onVideoFullscreenPlayerDidDismiss, RCTDirectEventBlock);
+ RCT_EXPORT_VIEW_PROPERTY(onReadyForDisplay, RCTDirectEventBlock);
++RCT_EXPORT_VIEW_PROPERTY(appliesPreferredDisplayCriteriaAutomatically, BOOL);
+ RCT_EXPORT_VIEW_PROPERTY(onPlaybackStalled, RCTDirectEventBlock);
+ RCT_EXPORT_VIEW_PROPERTY(onPlaybackResume, RCTDirectEventBlock);
+ RCT_EXPORT_VIEW_PROPERTY(onPlaybackRateChange, RCTDirectEventBlock);
+diff --git a/node_modules/react-native-video/ios/Video/RCTVideoPlayerViewController.swift b/node_modules/react-native-video/ios/Video/RCTVideoPlayerViewController.swift
+index 11227b7..02161d8 100644
+--- a/node_modules/react-native-video/ios/Video/RCTVideoPlayerViewController.swift
++++ b/node_modules/react-native-video/ios/Video/RCTVideoPlayerViewController.swift
+@@ -3,6 +3,11 @@ import AVKit
+ class RCTVideoPlayerViewController: AVPlayerViewController {
+     weak var rctDelegate: RCTVideoPlayerViewControllerDelegate?
+ 
++    #if os(tvOS)
++        private var transportSettingsObserver: NSObjectProtocol?
++        private var lastTransportSettings: (likeTitle: String, commentsTitle: String, liked: Bool, qualityMenu: String, resolution: String)?
++    #endif
++
+     // Optional paramters
+     var preferredOrientation: String?
+     var autorotate: Bool?
+@@ -16,12 +21,99 @@ class RCTVideoPlayerViewController: AVPlayerViewController {
+     }
+ 
+     override func viewDidDisappear(_ animated: Bool) {
++        #if os(tvOS)
++            if let transportSettingsObserver {
++                NotificationCenter.default.removeObserver(transportSettingsObserver)
++                self.transportSettingsObserver = nil
++            }
++        #endif
+         super.viewDidDisappear(animated)
+ 
+         rctDelegate?.videoPlayerViewControllerWillDismiss(playerViewController: self)
+         rctDelegate?.videoPlayerViewControllerDidDismiss(playerViewController: self)
+     }
+ 
++    #if os(tvOS)
++        override func viewDidAppear(_ animated: Bool) {
++            super.viewDidAppear(animated)
++            updateTransportBarItems()
++            if transportSettingsObserver == nil {
++                transportSettingsObserver = NotificationCenter.default.addObserver(
++                    forName: UserDefaults.didChangeNotification,
++                    object: UserDefaults.standard,
++                    queue: .main
++                ) { [weak self] _ in
++                    self?.updateTransportBarItems()
++                }
++            }
++        }
++
++        private func updateTransportBarItems() {
++            guard #available(tvOS 15.0, *) else { return }
++            let defaults = UserDefaults.standard
++            let likeTitle = defaults.string(forKey: "ReactTubeTransportLikeTitle") ?? "Like"
++            let commentsTitle = defaults.string(forKey: "ReactTubeTransportCommentsTitle") ?? "Comments"
++            let liked = defaults.bool(forKey: "ReactTubeTransportLiked")
++            let qualityMenu = defaults.string(forKey: "ReactTubeTransportQualityMenu") ?? ""
++            let resolution = defaults.string(forKey: "ReactTubeTransportResolution") ?? ""
++            if let last = lastTransportSettings,
++               last.likeTitle == likeTitle,
++               last.commentsTitle == commentsTitle,
++               last.liked == liked,
++               last.qualityMenu == qualityMenu,
++               last.resolution == resolution {
++                return
++            }
++            lastTransportSettings = (likeTitle, commentsTitle, liked, qualityMenu, resolution)
++            var menuItems: [UIMenuElement] = [
++                UIAction(
++                    title: likeTitle,
++                    image: UIImage(systemName: liked ? "hand.thumbsup.fill" : "hand.thumbsup"),
++                    state: liked ? .on : .off,
++                    handler: { _ in Self.sendTransportAction("like") }
++                ),
++                UIAction(
++                    title: commentsTitle,
++                    image: UIImage(systemName: "text.bubble"),
++                    handler: { _ in Self.sendTransportAction("comments") }
++                ),
++            ]
++            if let data = qualityMenu.data(using: .utf8),
++               let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
++               let title = payload["title"] as? String,
++               let rawOptions = payload["options"] as? [[String: Any]] {
++                let options = rawOptions.compactMap { option -> UIAction? in
++                    guard let value = option["value"] as? String,
++                          let optionTitle = option["title"] as? String else { return nil }
++                    let selected = option["selected"] as? Bool ?? false
++                    return UIAction(
++                        title: optionTitle,
++                        state: selected ? .on : .off,
++                        handler: { _ in Self.sendTransportAction("quality", quality: value) }
++                    )
++                }
++                let menuTitle = resolution.isEmpty ? title : "\(title) · \(resolution)"
++                menuItems.append(UIMenu(title: menuTitle, image: UIImage(systemName: "gearshape"), children: options))
++            }
++            transportBarCustomMenuItems = menuItems
++        }
++
++        private static func sendTransportAction(_ action: String, quality: String? = nil) {
++            guard let videoId = UserDefaults.standard.string(forKey: "ReactTubeActivePlayerVideoID"),
++                  !videoId.isEmpty else { return }
++            let payload: [String: String] = [
++                "action": action,
++                "videoId": videoId,
++                "nonce": UUID().uuidString,
++            ]
++            var mutablePayload = payload
++            if let quality { mutablePayload["quality"] = quality }
++            guard let data = try? JSONSerialization.data(withJSONObject: mutablePayload),
++                  let value = String(data: data, encoding: .utf8) else { return }
++            UserDefaults.standard.set(value, forKey: "ReactTubeNativeTransportAction")
++        }
++    #endif
++
+     #if !os(tvOS)
+ 
+         func supportedInterfaceOrientations() -> UIInterfaceOrientationMask {
+diff --git a/node_modules/react-native-video/lib/Video.js b/node_modules/react-native-video/lib/Video.js
+index 2dbeed3..d47c8e6 100644
+--- a/node_modules/react-native-video/lib/Video.js
++++ b/node_modules/react-native-video/lib/Video.js
+@@ -107,7 +107,7 @@ const Video = (0, react_1.forwardRef)(({ source, style, resizeMode, poster, post
+         }
+         const isNetwork = !!(uri && uri.match(/^(rtp|rtsp|http|https):/));
+         const isAsset = !!(uri &&
+-            uri.match(/^(assets-library|ipod-library|file|content|ms-appx|ms-appdata|asset):/));
++            uri.match(/^(assets-library|ipod-library|file|content|ms-appx|ms-appdata|asset|data):/));
+         const selectedDrm = _source.drm || drm;
+         const _textTracks = _source.textTracks || textTracks;
+         const _drm = !selectedDrm
+diff --git a/node_modules/react-native-video/src/Video.tsx b/node_modules/react-native-video/src/Video.tsx
+index 789d915..174783c 100644
+--- a/node_modules/react-native-video/src/Video.tsx
++++ b/node_modules/react-native-video/src/Video.tsx
+@@ -223,7 +223,7 @@ const Video = forwardRef<VideoRef, ReactVideoProps>(
+         const isAsset = !!(
+           uri &&
+           uri.match(
+-            /^(assets-library|ipod-library|file|content|ms-appx|ms-appdata|asset):/,
++            /^(assets-library|ipod-library|file|content|ms-appx|ms-appdata|asset|data):/,
+           )
+         );
+ 
+diff --git a/node_modules/react-native-video/src/specs/VideoNativeComponent.ts b/node_modules/react-native-video/src/specs/VideoNativeComponent.ts
+index 3dcbe01..760b9d8 100644
+--- a/node_modules/react-native-video/src/specs/VideoNativeComponent.ts
++++ b/node_modules/react-native-video/src/specs/VideoNativeComponent.ts
+@@ -193,6 +193,7 @@ export type OnVideoAspectRatioData = Readonly<{
+   height: Float;
+ }>;
+ 
++
+ export type OnBufferData = Readonly<{isBuffering: boolean}>;
+ 
+ export type OnProgressData = Readonly<{
+@@ -363,6 +364,7 @@ export interface VideoNativeProps extends ViewProps {
+   mixWithOthers?: WithDefault<string, 'inherit'>; // ios, 'inherit'
+   rate?: Float;
+   fullscreen?: boolean; // ios, false
++  appliesPreferredDisplayCriteriaAutomatically?: boolean; // tvOS
+   fullscreenAutorotate?: boolean;
+   fullscreenOrientation?: WithDefault<string, 'all'>;
+   progressUpdateInterval?: Float;
+diff --git a/node_modules/react-native-video/src/types/video.ts b/node_modules/react-native-video/src/types/video.ts
+index 0482944..083e399 100644
+--- a/node_modules/react-native-video/src/types/video.ts
++++ b/node_modules/react-native-video/src/types/video.ts
+@@ -317,6 +317,7 @@ export interface ReactVideoRenderLoaderProps {
+ 
+ export interface ReactVideoProps extends ReactVideoEvents, ViewProps {
+   source?: ReactVideoSource;
++  appliesPreferredDisplayCriteriaAutomatically?: boolean; // tvOS
+   /** @deprecated Use source.drm */
+   drm?: Drm;
+   style?: StyleProp<ViewStyle>;

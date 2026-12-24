@@ -1,0 +1,67 @@
+import React, {forwardRef} from "react";
+import {Platform, ViewStyle} from "react-native";
+import Video, {
+  VideoRef,
+  ResizeMode,
+  type OnProgressData,
+} from "react-native-video";
+
+import {
+  usePlaybackWatchdog,
+  withPlaybackWatchdog,
+} from "@/hooks/video/usePlaybackWatchdog";
+
+interface VideoPlayerPhoneProps {
+  sourceURL: string;
+  startPositionSeconds?: number;
+  playbackAttemptKey?: string;
+  onPlaybackFailure?: (reason: string) => void;
+  onPlaybackActive?: (active: boolean) => void;
+  onPlaybackAdvanced?: () => void;
+  onProgress?: (data: OnProgressData) => void;
+  style?: ViewStyle;
+}
+
+/**
+ * The phone player with the platform's native controls. It always stays
+ * expanded; only the app's own overlay player shrinks into the mini player.
+ */
+export const VideoPlayerPhone = forwardRef<VideoRef, VideoPlayerPhoneProps>(
+  (
+    {
+      sourceURL,
+      style,
+      startPositionSeconds,
+      playbackAttemptKey,
+      onPlaybackFailure,
+      onPlaybackActive,
+      onPlaybackAdvanced,
+      onProgress,
+    },
+    ref,
+  ) => {
+    const watchdog = usePlaybackWatchdog({
+      sourceKey: playbackAttemptKey ?? sourceURL,
+      onFailure: onPlaybackFailure,
+      onActive: onPlaybackActive,
+      onAdvance: onPlaybackAdvanced,
+    });
+    return (
+      <Video
+        key={playbackAttemptKey ?? sourceURL}
+        ref={ref}
+        style={style}
+        source={{
+          uri: sourceURL,
+          startPosition: (startPositionSeconds ?? 0) * 1000,
+        }}
+        {...withPlaybackWatchdog(watchdog, {onProgress})}
+        resizeMode={ResizeMode.CONTAIN}
+        controls
+        playInBackground={Platform.OS === "android"}
+        enterPictureInPictureOnLeave={Platform.OS === "ios"}
+        ignoreSilentSwitch={"ignore"}
+      />
+    );
+  },
+);
