@@ -50,6 +50,7 @@ import {
   clampPlaybackResumePosition,
   playbackStartAfterReload,
   playbackStartAt,
+  updatePlaybackProgress,
   type PlaybackStart,
 } from "@/utils/PlaybackPosition";
 import {
@@ -418,7 +419,11 @@ export default function useVideoDetails(
   client?: InnerTubeClient,
   passedStartSeconds?: number,
   qualityOverride?: VideoQuality | null,
-  options?: {allowHdrVp9?: boolean; tvShorts?: boolean},
+  options?: {
+    allowHdrVp9?: boolean;
+    tvShorts?: boolean;
+    tvSystemPlayer?: boolean;
+  },
 ) {
   // TODO: Refactor for future TV client usage?
   // TODO: Include actions like like/sub/addToWatchLater?
@@ -453,6 +458,11 @@ export default function useVideoDetails(
     client === "TV" &&
     Platform.OS === "ios" &&
     Platform.isTV;
+  const tvSystemPlayerRequested =
+    options?.tvSystemPlayer === true &&
+    client === "TV" &&
+    Platform.OS === "ios" &&
+    Platform.isTV;
   const fixedQuality = tvShorts
     ? 1080
     : fixedVideoHeightForOverride(appSettings, qualityOverride);
@@ -465,6 +475,7 @@ export default function useVideoDetails(
     Platform.isTV &&
     !vlcEnabled &&
     (fixedQuality ?? 0) >= 1440;
+  const tvSystemPlayer = tvSystemPlayerRequested;
   const vp9Ready = tvHighQuality ? prepareVp9Decoder() : false;
   const allowHdrVp9 = options?.allowHdrVp9 === true;
   const excludeHdrVariants = shouldExcludeHdrHlsForTvSurface({
@@ -533,11 +544,30 @@ export default function useVideoDetails(
     },
     [],
   );
-  const [startTime, setStartTime] = useState<PlaybackStart>({
+  const [startTime, setStartTimeState] = useState<PlaybackStart>({
     fromPlayback: false,
   });
+  const startTimeRef = useRef(startTime);
+  const resumeTargetRef = useRef<number | undefined>(undefined);
+  const setStartTime = useCallback(
+    (
+      next:
+        | PlaybackStart
+        | ((previous: PlaybackStart) => PlaybackStart),
+    ) => {
+      const value =
+        typeof next === "function" ? next(startTimeRef.current) : next;
+      startTimeRef.current = value;
+      resumeTargetRef.current =
+        tvSystemPlayer && value.seconds !== undefined && value.seconds > 0
+          ? value.seconds
+          : undefined;
+      setStartTimeState(value);
+    },
+    [tvSystemPlayer],
+  );
   /** Last known playback position — survives source changes and refreshes. */
-  const positionRef = useRef<number>(undefined);
+  const positionRef = useRef<number | undefined>(undefined);
   /** The video the start time belongs to. */
   const startVideoRef = useRef(videoId);
 
@@ -1184,6 +1214,13 @@ export default function useVideoDetails(
   );
 
   useEffect(() => {
+    resumeTargetRef.current =
+      tvSystemPlayer && resumeSeconds !== undefined && resumeSeconds > 0
+        ? resumeSeconds
+        : undefined;
+  }, [resumeSeconds, tvSystemPlayer, videoId]);
+
+  useEffect(() => {
     if (startTime.seconds && resumeSeconds === undefined) {
       LOGGER.info(
         `Fortsetzungsmarke bei ${Math.floor(startTime.seconds)} s liegt am Ende des ` +
@@ -1198,10 +1235,28 @@ export default function useVideoDetails(
         startVideoRef.current !== videoId ||
         (automatic && !automaticCallbacks.current())
       )
-        return;
-      if (Number.isFinite(seconds)) positionRef.current = seconds;
+        return false;
+      if (tvSystemPlayer) {
+        const update = updatePlaybackProgress(
+          positionRef.current,
+          seconds,
+          resumeTargetRef.current,
+        );
+        positionRef.current = update.position;
+        if (update.resumeTargetReached) resumeTargetRef.current = undefined;
+        return update.resumeTargetReached;
+      } else if (Number.isFinite(seconds)) {
+        positionRef.current = seconds;
+        return true;
+      }
+      return false;
     },
-    [automatic, automaticCallbacks, videoId],
+    [
+      automatic,
+      automaticCallbacks,
+      tvSystemPlayer,
+      videoId,
+    ],
   );
 
   /**

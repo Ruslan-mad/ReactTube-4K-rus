@@ -16,6 +16,7 @@ export function usePlaybackWatchdog({
   onActive,
   onAdvance,
   timeoutMs,
+  preserveNativePause,
 }: {
   sourceKey: string;
   paused?: boolean;
@@ -23,6 +24,7 @@ export function usePlaybackWatchdog({
   onActive?: (active: boolean) => void;
   onAdvance?: () => void;
   timeoutMs?: number;
+  preserveNativePause?: boolean;
 }) {
   const [foreground, setForeground] = useState(
     isForeground(AppState.currentState),
@@ -35,10 +37,17 @@ export function usePlaybackWatchdog({
   }, []);
 
   const watchdog = useMemo(
-    () => new PlaybackWatchdog({onFailure, onActive, onAdvance, timeoutMs}),
+    () =>
+      new PlaybackWatchdog({
+        onFailure,
+        onActive,
+        onAdvance,
+        timeoutMs,
+        preserveNativePause,
+      }),
     // Each source owns its callbacks, so late events cannot fail a newer attempt.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sourceKey, onFailure, onActive, onAdvance, timeoutMs],
+    [sourceKey, onFailure, onActive, onAdvance, timeoutMs, preserveNativePause],
   );
   useEffect(() => {
     watchdog.attach();
@@ -86,7 +95,7 @@ export function withPlaybackWatchdog(
       handlers.onSeek?.(data);
     },
     onPlaybackStateChanged: data => {
-      if (data.isSeeking) watchdog.seek();
+      watchdog.playbackStateChanged(data.isPlaying, data.isSeeking);
       handlers.onPlaybackStateChanged?.(data);
     },
     onBuffer: data => {

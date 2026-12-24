@@ -188,6 +188,29 @@ index 339932f..c54bcec 100644
      }
  
      func addPlayerViewControllerObservers() {
+diff --git a/node_modules/react-native-video/ios/Video/Features/RCTPlayerOperations.swift b/node_modules/react-native-video/ios/Video/Features/RCTPlayerOperations.swift
+index 9f639d6..c72d121 100644
+--- a/node_modules/react-native-video/ios/Video/Features/RCTPlayerOperations.swift
++++ b/node_modules/react-native-video/ios/Video/Features/RCTPlayerOperations.swift
+@@ -130,7 +130,8 @@ enum RCTPlayerOperations {
+ 
+     static func seek(
+         player: AVPlayer, playerItem: AVPlayerItem, paused: Bool, seekTime: Float,
+-        seekTolerance: Float, completion: @escaping (Bool) -> Void
++        seekTolerance: Float, pauseBeforeSeek: Bool = true,
++        completion: @escaping (Bool) -> Void
+     ) {
+         let timeScale = 1000
+         let cmSeekTime: CMTime = CMTimeMakeWithSeconds(
+@@ -144,7 +145,7 @@ enum RCTPlayerOperations {
+             return
+         }
+ 
+-        if !paused { player.pause() }
++        if pauseBeforeSeek && !paused { player.pause() }
+ 
+         player.seek(
+             to: cmSeekTime, toleranceBefore: tolerance, toleranceAfter: tolerance,
 diff --git a/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift b/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift
 index 8788d83..6407ab0 100644
 --- a/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift
@@ -264,10 +287,81 @@ index 8788d83..6407ab0 100644
      }
  #endif
 diff --git a/node_modules/react-native-video/ios/Video/RCTVideo.swift b/node_modules/react-native-video/ios/Video/RCTVideo.swift
-index 5f2f5f6..039ef7e 100644
+index 5f2f5f6..75b295a 100644
 --- a/node_modules/react-native-video/ios/Video/RCTVideo.swift
 +++ b/node_modules/react-native-video/ios/Video/RCTVideo.swift
-@@ -63,6 +63,13 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -6,6 +6,62 @@ import Foundation
+ #endif
+ import React
+ 
++#if os(tvOS)
++    /// Stores a small, anonymous event tail for transport diagnosis.
++    private enum RCTTransportDiagnostics {
++        private static let queue = DispatchQueue(label: "reacttube.transport-diagnostics")
++        private static let maximumEvents = 60
++
++        static func record(_ event: String, player: AVPlayer?, item: AVPlayerItem?, target: Double? = nil) {
++            let position = item.map { CMTimeGetSeconds($0.currentTime()) }
++            let duration = item.map { CMTimeGetSeconds($0.duration) }
++            let size = item?.presentationSize ?? .zero
++            let playerStatus: String
++            switch player?.timeControlStatus {
++            case .paused: playerStatus = "paused"
++            case .playing: playerStatus = "playing"
++            case .waitingToPlayAtSpecifiedRate: playerStatus = "waiting"
++            case .none: playerStatus = "none"
++            @unknown default: playerStatus = "unknown"
++            }
++            let itemStatus: String
++            switch item?.status {
++            case .readyToPlay: itemStatus = "ready"
++            case .failed: itemStatus = "failed"
++            case .unknown: itemStatus = "unknown"
++            case .none: itemStatus = "none"
++            @unknown default: itemStatus = "unknown"
++            }
++            var entry: [String: Any] = [
++                "timestampMs": Int(Date().timeIntervalSince1970 * 1000),
++                "event": event,
++                "playerStatus": playerStatus,
++                "itemStatus": itemStatus,
++                "rate": player?.rate ?? 0,
++                "width": size.width,
++                "height": size.height,
++            ]
++            if let position, position.isFinite { entry["positionSeconds"] = position }
++            if let duration, duration.isFinite { entry["durationSeconds"] = duration }
++            if let target, target.isFinite { entry["targetSeconds"] = target }
++            if let code = item?.error.map({ ($0 as NSError).code }) { entry["errorCode"] = code }
++
++            queue.async {
++                guard let cacheURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
++                let fileURL = cacheURL.appendingPathComponent("reacttube-transport-status.json")
++                var events = (try? Data(contentsOf: fileURL))
++                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
++                events.append(entry)
++                if events.count > maximumEvents {
++                    events.removeFirst(events.count - maximumEvents)
++                }
++                guard let data = try? JSONSerialization.data(withJSONObject: events, options: [.sortedKeys]) else { return }
++                try? data.write(to: fileURL, options: .atomic)
++            }
++        }
++    }
++#endif
++
+ // MARK: - RCTVideo
+ 
+ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverHandler {
+@@ -25,6 +81,7 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+     private var _pendingSeek = false
+     private var _pendingSeekTime: Float = 0.0
+     private var _lastSeekTime: Float = 0.0
++    private var _seekRequestID: UInt64 = 0
+ 
+     /** For sending videoProgress events */
+     private var _controls = false
+@@ -63,6 +120,13 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
      var _showNotificationControls = false
      // Buffer last bitrate value received. Initialized to -2 to ensure -1 (sometimes reported by AVPlayer) is not missed
      private var _lastBitrate = -2.0
@@ -281,10 +375,13 @@ index 5f2f5f6..039ef7e 100644
      private var _enterPictureInPictureOnLeave = false {
          didSet {
              if isPictureInPictureActive() { return }
-@@ -558,6 +565,11 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -558,6 +622,14 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
          _player?.pause()
          _playerItem = playerItem
++        #if os(tvOS)
++            RCTTransportDiagnostics.record("source_ready", player: _player, item: playerItem)
++        #endif
 +        _didWriteHDRPlaybackStatus = false
 +        _lastPresentationSize = .zero
 +        #if os(tvOS)
@@ -293,30 +390,42 @@ index 5f2f5f6..039ef7e 100644
          _playerObserver.playerItem = _playerItem
          setPreferredForwardBufferDuration(_preferredForwardBufferDuration)
          setPlaybackRange(playerItem, withCropStart: _source?.cropStart, withCropEnd: _source?.cropEnd)
-@@ -644,6 +656,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -633,6 +705,7 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+ 
+     @objc
+     func setSrc(_ source: NSDictionary!) {
++        _seekRequestID &+= 1
+         if self.isSetSourceOngoing || self.nextSource != nil {
+             DebugLog("setSrc buffer request")
+             self._player?.replaceCurrentItem(with: nil)
+@@ -643,6 +716,15 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+ 
          let initializeSource = {
              self._source = VideoSource(source)
- 
++            #if os(tvOS)
++                RCTTransportDiagnostics.record("source_start", player: self._player, item: self._playerItem)
++            #endif
++
 +            #if os(tvOS)
 +                DispatchQueue.main.async { [weak self] in
 +                    self?.writeHDRAttemptStatusIfNeeded()
 +                }
 +            #endif
-+
+ 
              #if USE_GOOGLE_IMA
                  if self.isDaiSource() {
-                     self.handleDaiSource()
-@@ -682,6 +700,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -682,6 +764,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
                      DebugLog("An error occurred: \(error.localizedDescription)")
  
                      if let self {
 +                        #if os(tvOS)
++                            RCTTransportDiagnostics.record("source_error", player: self._player, item: self._playerItem)
 +                            self.writeHDRFailureStatus(for: nil, reason: "source_prepare_failed", error: error)
 +                        #endif
                          self.onVideoError?(["error": error.localizedDescription])
                          self.isSetSourceOngoing = false
                          self.applyNextSource()
-@@ -756,7 +777,20 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -756,7 +842,20 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
          #if os(tvOS)
              if let chapters = _chapters {
@@ -337,7 +446,77 @@ index 5f2f5f6..039ef7e 100644
              }
          #endif
  
-@@ -1198,6 +1232,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -853,6 +952,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+ 
+     @objc
+     func setPaused(_ paused: Bool) {
++        #if os(tvOS)
++            RCTTransportDiagnostics.record(paused ? "pause" : "resume", player: _player, item: _player?.currentItem)
++        #endif
+         if paused {
+             if _adPlaying {
+                 #if USE_GOOGLE_IMA
+@@ -886,6 +988,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+     func setSeek(_ time: NSNumber, _ tolerance: NSNumber) {
+         let item: AVPlayerItem? = _player?.currentItem
+ 
++        _seekRequestID &+= 1
++        let seekRequestID = _seekRequestID
++
+         _pendingSeek = true
+ 
+         guard item != nil, let player = _player, let item, item.status == AVPlayerItem.Status.readyToPlay else {
+@@ -893,17 +998,46 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+             return
+         }
+ 
++        #if os(tvOS)
++            let preserveNativeControlIntent = _controls
++            RCTTransportDiagnostics.record("seek_start", player: player, item: item, target: time.doubleValue)
++        #else
++            let preserveNativeControlIntent = false
++        #endif
++
+         RCTPlayerOperations.seek(
+             player: player,
+             playerItem: item,
+             paused: _paused,
+             seekTime: time.floatValue,
+-            seekTolerance: tolerance.floatValue
+-        ) { [weak self] (_: Bool) in
++            seekTolerance: tolerance.floatValue,
++            pauseBeforeSeek: !preserveNativeControlIntent
++        ) { [weak self] (finished: Bool) in
+             guard let self else { return }
++            if preserveNativeControlIntent {
++                guard self._seekRequestID == seekRequestID, self._player?.currentItem === item else {
++                    #if os(tvOS)
++                        RCTTransportDiagnostics.record("seek_stale", player: self._player, item: self._player?.currentItem, target: time.doubleValue)
++                    #endif
++                    return
++                }
++                guard finished else {
++                    #if os(tvOS)
++                        RCTTransportDiagnostics.record("seek_cancelled", player: self._player, item: item, target: time.doubleValue)
++                    #endif
++                    return
++                }
++            }
+ 
+             self._playerObserver.addTimeObserverIfNotSet()
+-            self.setPaused(self._paused)
++            #if os(tvOS)
++            if preserveNativeControlIntent {
++                RCTTransportDiagnostics.record("seek_finish", player: player, item: item, target: time.doubleValue)
++            }
++            #endif
++            if !preserveNativeControlIntent {
++                self.setPaused(self._paused)
++            }
+             self.onVideoSeek?(["currentTime": NSNumber(value: Float(CMTimeGetSeconds(item.currentTime()))),
+                                "seekTime": time,
+                                "target": self.reactTag as Any])
+@@ -1198,6 +1332,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
      func createPlayerViewController(player: AVPlayer) -> RCTVideoPlayerViewController {
          let viewController = RCTVideoPlayerViewController()
          viewController.showsPlaybackControls = self._controls
@@ -350,7 +529,7 @@ index 5f2f5f6..039ef7e 100644
          #if !os(tvOS)
              viewController.updatesNowPlayingInfoCenter = false
          #endif
-@@ -1494,8 +1534,194 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1494,8 +1634,194 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
      func handleTimeUpdate(time _: CMTime) {
          sendProgressUpdate()
@@ -545,7 +724,7 @@ index 5f2f5f6..039ef7e 100644
      func handleReadyForDisplay(changeObject _: Any, change _: NSKeyValueObservedChange<Bool>) {
          if _isBuffering {
              _isBuffering = false
-@@ -1526,12 +1752,21 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1526,12 +1852,22 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
      }
  
      /// Handle player item status change.
@@ -557,6 +736,7 @@ index 5f2f5f6..039ef7e 100644
  
          if _playerItem.status == .readyToPlay {
 +            #if os(tvOS)
++                RCTTransportDiagnostics.record("ready", player: _player, item: playerItem)
 +                if Thread.isMainThread {
 +                    updateNativePresentationMetadata(for: playerItem)
 +                } else {
@@ -568,17 +748,64 @@ index 5f2f5f6..039ef7e 100644
              handleReadyToPlay()
          } else if _playerItem.status == .failed {
              handlePlaybackFailed()
-@@ -1625,6 +1860,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1555,6 +1891,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+         guard let _playerItem else { return }
+         guard let source = _source else { return }
+         Task {
++            #if os(tvOS)
++                if self._controls, self._startPosition > 0 {
++                    // The explicit source position replaces a pending crop-start seek.
++                    self._pendingSeek = false
++                }
++            #endif
+             if self._pendingSeek {
+                 self.setSeek(NSNumber(value: self._pendingSeekTime), NSNumber(value: 100))
+                 self._pendingSeek = false
+@@ -1625,6 +1967,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
          }
  
          guard let _playerItem else { return }
 +        #if os(tvOS)
++            RCTTransportDiagnostics.record("item_error", player: _player, item: _playerItem)
 +            writeHDRFailureStatus(for: _playerItem, reason: "item_failed")
 +        #endif
          onVideoError?(
              [
                  "error": [
-@@ -1744,9 +1982,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1644,6 +1990,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+     func handlePlaybackBufferKeyEmpty(playerItem _: AVPlayerItem, change: NSKeyValueObservedChange<Bool>) {
+         if !_isBuffering && change.newValue == true {
+             _isBuffering = true
++            #if os(tvOS)
++                RCTTransportDiagnostics.record("buffer_empty", player: _player, item: _playerItem)
++            #endif
+         }
+     }
+ 
+@@ -1651,6 +2000,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+     func handlePlaybackLikelyToKeepUp(playerItem _: AVPlayerItem, change _: NSKeyValueObservedChange<Bool>) {
+         if _isBuffering {
+             _isBuffering = false
++            #if os(tvOS)
++                RCTTransportDiagnostics.record("buffer_ready", player: _player, item: _playerItem)
++            #endif
+         }
+     }
+ 
+@@ -1658,6 +2010,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+         if player.timeControlStatus == change.oldValue && change.oldValue != nil {
+             return
+         }
++        #if os(tvOS)
++            let event = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
++                ? "waiting"
++                : player.timeControlStatus == .playing ? "rate" : "player_status"
++            RCTTransportDiagnostics.record(event, player: player, item: _playerItem)
++        #endif
+         guard [.paused, .playing].contains(player.timeControlStatus) else {
+             return
+         }
+@@ -1744,9 +2102,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
      @objc
      func handleDidFailToFinishPlaying(notification: NSNotification!) {
@@ -593,7 +820,7 @@ index 5f2f5f6..039ef7e 100644
          onVideoError?(
              [
                  "error": [
-@@ -1804,10 +2045,87 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1804,10 +2165,87 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
          guard let lastEvent = accessLog.events.last else { return }
          if lastEvent.indicatedBitrate != _lastBitrate {
              _lastBitrate = lastEvent.indicatedBitrate
@@ -682,7 +909,7 @@ index 5f2f5f6..039ef7e 100644
      func handleTracksChange(playerItem _: AVPlayerItem, change _: NSKeyValueObservedChange<[AVPlayerItemTrack]>) {
          guard let source = _source else { return }
          if onTextTracks != nil {
-@@ -2013,6 +2331,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -2013,6 +2451,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
              }
  
              _playerItem = playerItem

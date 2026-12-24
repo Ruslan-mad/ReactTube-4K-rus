@@ -105,6 +105,70 @@ test("native control pauses are respected while buffering remains monitored", ()
   assert.deepEqual(failures, ["Playback stalled"]);
 });
 
+test("tvOS pause stays inactive after late progress and buffer callbacks", () => {
+  const {guard, clock, failures} = watchdog({preserveNativePause: true});
+  guard.progress(170);
+  guard.progress(171);
+  guard.playbackStateChanged(false, false);
+  guard.rateChanged(0);
+  guard.progress(171.08);
+  guard.buffer(true);
+  guard.buffer(false);
+  clock.advance(90_000);
+
+  assert.deepEqual(failures, []);
+});
+
+test("a buffer callback after a confirmed tvOS pause cannot restart the watchdog", () => {
+  const {guard, clock, failures} = watchdog({preserveNativePause: true});
+  guard.progress(170);
+  guard.progress(171);
+  guard.playbackStateChanged(false, false);
+  guard.buffer(true);
+  clock.advance(90_000);
+
+  assert.deepEqual(failures, []);
+});
+
+test("tvOS resume re-arms progress monitoring after an explicit pause", () => {
+  const {guard, clock, failures} = watchdog({preserveNativePause: true});
+  guard.progress(170);
+  guard.progress(171);
+  guard.playbackStateChanged(false, false);
+  clock.advance(90_000);
+  guard.playbackStateChanged(true, false);
+  clock.advance(19_999);
+  assert.deepEqual(failures, []);
+  clock.advance(1);
+  assert.deepEqual(failures, ["Playback stalled"]);
+});
+
+test("tvOS monitors a real rebuffer that starts before rate reaches zero", () => {
+  const {guard, clock, failures} = watchdog({preserveNativePause: true});
+  guard.progress(170);
+  guard.progress(171);
+  guard.buffer(true);
+  guard.rateChanged(0);
+  clock.advance(59_999);
+  assert.deepEqual(failures, []);
+  clock.advance(1);
+  assert.deepEqual(failures, ["Playback stalled"]);
+});
+
+test("tvOS rebuffer end resumes normal monitoring without a pause state", () => {
+  const {guard, clock, failures} = watchdog({preserveNativePause: true});
+  guard.progress(170);
+  guard.progress(171);
+  guard.buffer(true);
+  guard.rateChanged(0);
+  clock.advance(30_000);
+  guard.buffer(false);
+  clock.advance(19_999);
+  assert.deepEqual(failures, []);
+  clock.advance(1);
+  assert.deepEqual(failures, ["Playback stalled"]);
+});
+
 test("a native pause before the first progress is still a pause", () => {
   const {guard, clock, failures} = watchdog();
   guard.rateChanged(0);

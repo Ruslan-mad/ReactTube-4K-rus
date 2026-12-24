@@ -7,6 +7,7 @@ import {
   clampPlaybackResumePosition,
   playbackStartAfterReload,
   playbackStartAt,
+  updatePlaybackProgress,
 } from "../src/utils/PlaybackPosition.ts";
 import {
   getPlayerResolutionLabel,
@@ -150,4 +151,51 @@ test("a position at or beyond the duration cannot strand the next source", () =>
   assert.equal(clampPlaybackResumePosition(100, 100, true), undefined);
   assert.equal(clampPlaybackResumePosition(101, 100, true), undefined);
   assert.equal(clampPlaybackResumePosition(30, undefined), 30);
+});
+
+test("an early zero progress cannot replace a tvOS resume target before its seek", () => {
+  const resumeTargetSeconds = 5_071.42;
+  const firstProgress = updatePlaybackProgress(
+    undefined,
+    0,
+    resumeTargetSeconds,
+  );
+  assert.deepEqual(firstProgress, {
+    position: undefined,
+    resumeTargetReached: false,
+  });
+  assert.equal(
+    playbackStartAfterReload({
+      sameVideo: true,
+      currentSeconds: firstProgress.position,
+      previousStartSeconds: resumeTargetSeconds,
+    }),
+    resumeTargetSeconds,
+  );
+  assert.deepEqual(
+    updatePlaybackProgress(
+      undefined,
+      resumeTargetSeconds + 0.2,
+      resumeTargetSeconds,
+    ),
+    {
+      position: resumeTargetSeconds + 0.2,
+      resumeTargetReached: true,
+    },
+  );
+});
+
+test("tvOS system resume uses one source start and hides the spinner after load", async () => {
+  const {readFileSync} = await import("node:fs");
+  const component = readFileSync("src/components/VideoComponent.tsx", "utf8");
+  const screen = readFileSync("src/screens/VideoScreen.tsx", "utf8");
+  const hook = readFileSync("src/hooks/useVideoDetails.ts", "utf8");
+
+  assert.match(component, /startPosition: startPositionSeconds \* 1000/);
+  assert.match(component, /!startPositionAtSource/);
+  assert.match(component, /sourceKey,/);
+  assert.match(component, /\{loading \? \(/);
+  assert.match(screen, /startPositionAtSource=\{tvSystemPlayerResume\}/);
+  assert.match(screen, /if \(reportProgress\(data\.currentTime\)\)\s*\{\s*trackWatchProgress/);
+  assert.match(hook, /resumeTargetRef\.current/);
 });

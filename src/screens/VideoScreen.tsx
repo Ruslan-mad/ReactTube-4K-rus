@@ -118,6 +118,11 @@ export default function VideoScreen({route, navigation}: Props) {
     isFocused,
     isVideoInfoPanelOpen,
   );
+  const tvSystemPlayerResume =
+    Platform.OS === "ios" &&
+    Platform.isTV &&
+    !appSettings.ownOverlayEnabled &&
+    !appSettings.vlcEnabled;
   const {
     YTVideoInfo,
     videoUrl,
@@ -148,7 +153,10 @@ export default function VideoScreen({route, navigation}: Props) {
     "TV",
     route.params.startSeconds,
     qualityOverride,
-    {allowHdrVp9: !appSettings.ownOverlayEnabled && !appSettings.vlcEnabled},
+    {
+      allowHdrVp9: !appSettings.ownOverlayEnabled && !appSettings.vlcEnabled,
+      tvSystemPlayer: tvSystemPlayerResume,
+    },
   );
   const {parsedChannel} = useChannelDetails(YTVideoInfo?.channel_id ?? "");
   const nativeTextTrack = useNativeTextTrackSelection(
@@ -626,8 +634,9 @@ export default function VideoScreen({route, navigation}: Props) {
           // The end card is a native modal above the player.
           remoteEnabled={!showEndCard}
           onProgress={data => {
-            reportProgress(data.currentTime);
-            trackWatchProgress(data.currentTime);
+            if (reportProgress(data.currentTime)) {
+              trackWatchProgress(data.currentTime);
+            }
           }}
           onEnd={() => {
             setEnded(true);
@@ -663,6 +672,7 @@ export default function VideoScreen({route, navigation}: Props) {
         <VideoComponent
           url={videoUrl}
           startPositionSeconds={startTime}
+          startPositionAtSource={tvSystemPlayerResume}
           onPlaybackFailure={handlePlaybackFailure}
           onPlaybackActive={onPlaybackActive}
           onPlaybackAdvanced={onPlaybackAdvanced}
@@ -681,8 +691,9 @@ export default function VideoScreen({route, navigation}: Props) {
           videoInfo={YTVideoInfo}
           selectedTextTrack={nativeTextTrack}
           onProgress={data => {
-            reportProgress(data.currentTime);
-            trackWatchProgress(data.currentTime);
+            if (reportProgress(data.currentTime)) {
+              trackWatchProgress(data.currentTime);
+            }
           }}
           onEndReached={() => {
             setEnded(true);

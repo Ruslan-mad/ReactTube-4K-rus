@@ -1,5 +1,5 @@
 import {useIsFocused} from "@react-navigation/native";
-import React, {useEffect, useMemo, useRef} from "react";
+import React, {useEffect, useMemo, useRef, useState} from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -38,6 +38,8 @@ interface Props {
   url: string;
   /** Start position — carries the playback position across a ladder step. */
   startPositionSeconds?: number;
+  /** tvOS system playback starts at the position in its source item. */
+  startPositionAtSource?: boolean;
   /**
    * Reports that this source does not work, as an error or a stall.
    * The ladder decides what follows from it.
@@ -83,6 +85,7 @@ interface Props {
 export default function VideoComponent({
   url,
   startPositionSeconds,
+  startPositionAtSource = false,
   onPlaybackFailure,
   onPlaybackActive,
   onPlaybackAdvanced,
@@ -102,6 +105,44 @@ export default function VideoComponent({
   ...callbacks
 }: Props) {
   const playerRef = useRef<VideoRef>(undefined);
+  const [loading, setLoading] = useState(true);
+  const sourceKey = useMemo(
+    () =>
+      JSON.stringify([
+        playbackAttemptKey ?? url,
+        startPositionAtSource ? startPositionSeconds : undefined,
+      ]),
+    [playbackAttemptKey, startPositionAtSource, startPositionSeconds, url],
+  );
+  const source = useMemo(
+    () => ({
+      uri: url,
+      metadata: {
+        title: videoInfo?.title,
+        subtitle: videoInfo?.author?.name,
+        description: videoInfo?.description,
+        imageUri: videoInfo?.thumbnailImage?.url,
+      },
+      ...(startPositionAtSource &&
+      startPositionSeconds !== undefined &&
+      startPositionSeconds > 0
+        ? {startPosition: startPositionSeconds * 1000}
+        : {}),
+    }),
+    [
+      startPositionAtSource,
+      startPositionSeconds,
+      url,
+      videoInfo?.author?.name,
+      videoInfo?.description,
+      videoInfo?.thumbnailImage?.url,
+      videoInfo?.title,
+    ],
+  );
+
+  useEffect(() => {
+    setLoading(true);
+  }, [sourceKey]);
 
   useEffect(() => {
     if (seekTo) {
@@ -111,12 +152,13 @@ export default function VideoComponent({
   const isFocused = useIsFocused();
 
   const watchdog = usePlaybackWatchdog({
-    sourceKey: playbackAttemptKey ?? url,
+    sourceKey,
     paused: paused ?? !isFocused,
     onFailure: onPlaybackFailure,
     onActive: onPlaybackActive,
     onAdvance: onPlaybackAdvanced,
     timeoutMs: startupTimeoutMs,
+    preserveNativePause: startPositionAtSource,
   });
 
   const parsedChapters = useMemo(() => {
@@ -142,26 +184,11 @@ export default function VideoComponent({
 
   return (
     <>
-      <ActivityIndicator style={styles.activityIndicator} size={"large"} />
       <Video
-        key={playbackAttemptKey ?? videoURL}
+        key={sourceKey}
         // @ts-ignore
         ref={playerRef}
-        source={{
-          // uri: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-          // uri: "https://sample.vodobox.net/skate_phantom_flex_4k/skate_phantom_flex_4k.m3u8",
-          // type: "m3u8",
-          // uri: "https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd",
-          // type: "mpd",
-          // uri: `http://localhost:7500/video/${videoId}/master.m3u8`,
-          uri: videoURL,
-          metadata: {
-            title: videoInfo?.title,
-            subtitle: videoInfo?.author?.name,
-            description: videoInfo?.description,
-            imageUri: videoInfo?.thumbnailImage?.url,
-          },
-        }}
+        source={source}
         style={(style as any) ?? [styles.fullScreen, StyleSheet.absoluteFill]}
         controls={controls !== undefined ? controls : true}
         appliesPreferredDisplayCriteriaAutomatically={
@@ -187,7 +214,10 @@ export default function VideoComponent({
         // Android only emits bandwidth events when asked to; iOS emits them
         // whenever a handler is set.
         reportBandwidth
-        onReadyForDisplay={callbacks.onReadyForDisplay}
+        onReadyForDisplay={() => {
+          setLoading(false);
+          callbacks.onReadyForDisplay?.();
+        }}
         // Event listener
         onLoad={(data: any) => {
           LOGGER.debug(
@@ -195,10 +225,15 @@ export default function VideoComponent({
               `${data?.naturalSize?.width}x${data?.naturalSize?.height}, ` +
               `${data?.audioTracks?.length ?? 0} Tonspur(en)`,
           );
+          setLoading(false);
           reportPlaybackSize(data?.naturalSize);
 
-          // Keep the position across a ladder step.
-          if (startPositionSeconds && startPositionSeconds > 0) {
+          // Non-tvOS callers keep the existing post-load seek behavior.
+          if (
+            !startPositionAtSource &&
+            startPositionSeconds &&
+            startPositionSeconds > 0
+          ) {
             playerRef.current?.seek?.(startPositionSeconds);
           }
         }}
@@ -208,6 +243,7 @@ export default function VideoComponent({
         {...withPlaybackWatchdog(watchdog, {
           onProgress: callbacks.onProgress,
           onError: error => {
+            setLoading(false);
             LOGGER.warn(
               `Player error (${describeSource(videoURL)}): ${error?.error?.errorCode ?? "unknown"}`,
             );
@@ -218,9 +254,13 @@ export default function VideoComponent({
           },
         })}
         onLoadStart={() => {
+          setLoading(true);
           LOGGER.debug(`Video lädt… (${describeSource(videoURL)})`);
         }}
       />
+      {loading ? (
+        <ActivityIndicator style={styles.activityIndicator} size={"large"} />
+      ) : null}
     </>
   );
 }

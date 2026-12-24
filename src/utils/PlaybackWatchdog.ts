@@ -14,6 +14,8 @@ interface PlaybackWatchdogOptions {
   onAdvance?: () => void;
   timeoutMs?: number;
   rebufferTimeoutMs?: number;
+  /** Keep native tvOS pause authoritative over late progress and buffer events. */
+  preserveNativePause?: boolean;
   clock?: PlaybackClock;
 }
 
@@ -118,7 +120,9 @@ export class PlaybackWatchdog {
       seconds > this.previousSeconds + 0.01
     ) {
       this.advanced = true;
-      this.nativePaused = false;
+      if (this.options.preserveNativePause !== true) {
+        this.nativePaused = false;
+      }
       this.updateActive();
       this.arm();
       if (this.active) this.options.onAdvance?.();
@@ -137,7 +141,9 @@ export class PlaybackWatchdog {
   buffer(buffering: boolean) {
     if (buffering === this.buffering) return;
     this.buffering = buffering;
-    if (buffering) this.nativePaused = false;
+    if (buffering && this.options.preserveNativePause !== true) {
+      this.nativePaused = false;
+    }
     this.updateActive();
     // Only a rebuffer changes the budget; the initial load keeps its deadline.
     // Entering a rebuffer extends the running budget; leaving it means the
@@ -152,10 +158,28 @@ export class PlaybackWatchdog {
    */
   rateChanged(rate: number) {
     if (rate > 0) this.playing = true;
+    if (this.options.preserveNativePause === true) {
+      // Rate zero also happens during buffering and after an explicit pause.
+      // The tvOS playback-state event identifies the actual paused state.
+      if (rate > 0) this.play();
+      return;
+    }
     if (rate > 0 || ((this.advanced || this.playing) && !this.buffering)) {
       this.nativePaused = rate === 0;
       this.updateActive();
     }
+  }
+
+  playbackStateChanged(isPlaying: boolean, isSeeking: boolean) {
+    if (this.stopped) return;
+    if (isSeeking) {
+      this.seek();
+      return;
+    }
+    if (this.options.preserveNativePause !== true) return;
+    this.nativePaused = !isPlaying;
+    this.updateActive();
+    if (isPlaying) this.arm();
   }
 
   end() {

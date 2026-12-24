@@ -11,6 +11,38 @@ export interface PlaybackStart {
   fromPlayback: boolean;
 }
 
+export interface PlaybackProgressUpdate {
+  position?: number;
+  resumeTargetReached: boolean;
+}
+
+const RESUME_TARGET_TOLERANCE_SECONDS = 0.75;
+
+/** Ignore the initial zero from a source that is still seeking to its start. */
+export function updatePlaybackProgress(
+  previousSeconds: number | undefined,
+  currentSeconds: number,
+  resumeTargetSeconds?: number,
+): PlaybackProgressUpdate {
+  if (!Number.isFinite(currentSeconds) || currentSeconds < 0) {
+    return {position: previousSeconds, resumeTargetReached: false};
+  }
+
+  if (
+    resumeTargetSeconds !== undefined &&
+    resumeTargetSeconds > 0 &&
+    currentSeconds + RESUME_TARGET_TOLERANCE_SECONDS < resumeTargetSeconds
+  ) {
+    return {position: previousSeconds, resumeTargetReached: false};
+  }
+
+  return {
+    position: currentSeconds,
+    resumeTargetReached: resumeTargetSeconds === undefined ||
+      currentSeconds + RESUME_TARGET_TOLERANCE_SECONDS >= resumeTargetSeconds,
+  };
+}
+
 /** A start at the running player's current position. */
 export function playbackStartAt(seconds: number | undefined): PlaybackStart {
   return {seconds, fromPlayback: seconds !== undefined};
