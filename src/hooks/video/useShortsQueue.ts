@@ -68,6 +68,12 @@ export function useShortsQueue(
               sessionIdentityRef.current.channelIdentity === channelIdentity &&
               Boolean(tvYoutube?.session.logged_in),
             homeVideoIds: getShortsHomeCache().map(item => item.id),
+            getHomeVideoIds: () =>
+              sessionIdentityRef.current.cacheGeneration === cacheGeneration &&
+              sessionIdentityRef.current.channelIdentity === channelIdentity &&
+              tvYoutube?.session.logged_in
+                ? getShortsHomeCache().map(item => item.id)
+                : [],
             isHomeVideoSeen: id => shortsStartSelector.hasSeen(id),
             loadPersonalHome: async excludedIds => {
               if (

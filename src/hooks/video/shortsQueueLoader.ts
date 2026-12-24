@@ -19,6 +19,8 @@ export interface ShortsQueueOptions {
   isAuthorized?: () => boolean;
   /** Fresh Shorts parsed from the authenticated TV Home feed. */
   homeVideoIds?: readonly string[];
+  /** Reads newly accepted Home pages without making another request. */
+  getHomeVideoIds?: () => readonly string[];
   /** Refreshes the same authenticated Home feed after cached items run out. */
   loadPersonalHome?: (
     excludedIds: readonly string[],
@@ -61,6 +63,7 @@ export class ShortsQueueLoader {
   private readonly loadPersonalHome?: (
     excludedIds: readonly string[],
   ) => Promise<readonly string[]>;
+  private readonly getHomeVideoIds?: () => readonly string[];
   private readonly loadGuest?: () => Promise<ShortsPage>;
   private readonly isAuthorized: () => boolean;
   private homeVideoIds: string[];
@@ -80,6 +83,7 @@ export class ShortsQueueLoader {
     this.publish = publish;
     this.onError = onError;
     this.homeVideoIds = [...(options.homeVideoIds ?? [])];
+    this.getHomeVideoIds = options.getHomeVideoIds;
     this.loadPersonalHome = options.loadPersonalHome;
     this.loadGuest = options.loadGuest;
     this.isAuthorized = options.isAuthorized ?? (() => true);
@@ -91,6 +95,18 @@ export class ShortsQueueLoader {
     if (!this.isAuthorized()) {
       this.finish();
       return;
+    }
+    this.refreshHomeIds();
+    if (this.phase === "primary" && this.getHomeVideoIds) {
+      const cachedHomeIds = this.takeHomeIds();
+      if (cachedHomeIds.length > 0) {
+        this.state = {
+          videoIds: appendShortIds(this.state.videoIds, cachedHomeIds),
+          hasMore: true,
+        };
+        this.publish(this.state);
+        return;
+      }
     }
     this.loading = true;
     try {
@@ -227,6 +243,18 @@ export class ShortsQueueLoader {
     }
 
     return result;
+  }
+
+  private refreshHomeIds() {
+    const incoming = this.getHomeVideoIds?.() ?? [];
+    if (incoming.length === 0) return;
+    const known = new Set(this.homeVideoIds);
+    for (const id of incoming) {
+      if (id && !known.has(id)) {
+        known.add(id);
+        this.homeVideoIds.push(id);
+      }
+    }
   }
 
   private async loadGuestUntilNewItems() {

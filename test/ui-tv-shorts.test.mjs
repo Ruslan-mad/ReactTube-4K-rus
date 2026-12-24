@@ -142,11 +142,22 @@ test("TV Shorts stay on the fail-closed SDR HLS path without HDR opt-in", () => 
   const hook = readFileSync("src/hooks/useVideoDetails.ts", "utf8");
   const automatic = readFileSync("src/utils/AutomaticVideoSource.ts", "utf8");
 
-  assert.match(item, /useVideoDetails\(videoId,\s*"TV"\)/);
+  assert.match(item, /useVideoDetails\(videoId,\s*"TV",\s*undefined,\s*undefined,\s*\{tvShorts:\s*true\}\)/);
   assert.doesNotMatch(item, /allowHdrVp9\s*:/);
+  assert.match(hook, /const playbackMode: PlaybackMode = tvShorts\s*\?\s*"generated"/);
+  assert.match(hook, /maxQualityTier: tvShorts \? 1080/);
+  assert.match(hook, /preferSignedIn: tvShorts && !!tvYoutube\?\.session\.logged_in/);
   assert.match(hook, /shouldExcludeHdrHlsForTvSurface/);
   assert.match(hook, /excludeHdrVariants/);
   assert.match(automatic, /requireYoutubeHlsReplacement && !replaced/);
+});
+
+test("preloaded next Shorts player stays paused and does not report watch progress", () => {
+  const item = readFileSync("src/components/shorts/tv/TVShortItem.tsx", "utf8");
+  assert.match(item, /PRELOAD_NEXT_PLAYER = Platform\.OS === "ios" && Platform\.isTV/);
+  assert.match(item, /isActive: active/);
+  assert.match(item, /if \(!active\) return;\s*reportProgress\(data\.currentTime\)/);
+  assert.match(item, /trackWatchProgress\(data\.currentTime\)/);
 });
 
 test("keeps the neighbours of the active short mounted", () => {

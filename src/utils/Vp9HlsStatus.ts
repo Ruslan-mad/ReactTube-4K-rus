@@ -43,6 +43,8 @@ export interface Vp9HlsStatus {
     | "avc_fallback_selected";
   requestedTier?: number;
   selectedTier?: number;
+  /** Source preparation time; populated only for the TV Shorts profile. */
+  prepMs?: number;
   width?: number;
   height?: number;
   codec?: string;

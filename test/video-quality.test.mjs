@@ -17,6 +17,7 @@ import {
   selectedVideoQualityOption,
   selectRemoteYoutubeHlsVp9,
   shouldExcludeHdrHlsForTvSurface,
+  shouldExcludeVideoFormatForShorts,
   stripHdrVariantsFromHlsMaster,
   streamQualityTier,
   videoQualityLabel,
@@ -361,6 +362,54 @@ test("Shorts HLS filtering removes HDR while preserving SDR and AVC variants", a
     shouldExcludeHdrHlsForTvSurface({isTv: false, allowHdrVp9: false}),
     false,
   );
+});
+
+test("Shorts cap portrait video at its YouTube tier and leave audio renditions", () => {
+  const master = [
+    "#EXTM3U",
+    "#EXT-X-STREAM-INF:CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1080x1920,VIDEO-RANGE=SDR",
+    "portrait-1080.m3u8",
+    "#EXT-X-STREAM-INF:CODECS=\"avc1.640033,mp4a.40.2\",RESOLUTION=1440x2560,VIDEO-RANGE=SDR",
+    "portrait-1440.m3u8",
+  ].join("\n");
+  const pinned = pinHlsMasterToQuality(master, 1080, {
+    excludeHdrVariants: true,
+    maxQualityTier: 1080,
+  });
+  assert.equal(pinned.tier, 1080);
+  assert.equal(pinned.variants, 1);
+  assert.match(pinned.master, /portrait-1080\.m3u8/);
+  assert.doesNotMatch(pinned.master, /portrait-1440\.m3u8/);
+  assert.equal(
+    shouldExcludeVideoFormatForShorts({
+      has_video: true,
+      width: 1080,
+      height: 1920,
+      mime_type: 'video/mp4; codecs="avc1.640028"',
+    }, 1080),
+    false,
+  );
+  assert.equal(
+    shouldExcludeVideoFormatForShorts({has_video: false}, 1080),
+    false,
+  );
+  assert.equal(
+    shouldExcludeVideoFormatForShorts({has_video: true, width: 3840, height: 2160}, 1080),
+    true,
+  );
+});
+
+test("a Shorts HLS master with only variants above 1080 cannot pass unfiltered", () => {
+  const master = [
+    "#EXTM3U",
+    "#EXT-X-STREAM-INF:CODECS=\"avc1.640033,mp4a.40.2\",RESOLUTION=2560x1440,VIDEO-RANGE=SDR",
+    "sdr-1440.m3u8",
+  ].join("\n");
+  const pinned = pinHlsMasterToQuality(master, 1080, {
+    excludeHdrVariants: true,
+    maxQualityTier: 1080,
+  });
+  assert.equal(pinned.variants, 0);
 });
 
 test("HDR filtering fails closed when the master has no safe renditions", async () => {

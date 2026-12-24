@@ -136,6 +136,8 @@ export async function resolveStreamingSource(
     diagnosticTier?: number;
     diagnosticEnabled?: boolean;
     onSignedInFallbackStart?: () => boolean;
+    /** Try the already authenticated TV session before the anonymous chain. */
+    preferSignedIn?: boolean;
   },
 ): Promise<StreamingSource | undefined> {
   const mode = options?.mode ?? "generated";
@@ -150,6 +152,7 @@ export async function resolveStreamingSource(
   let membersOnly = false;
   let accessDenied = false;
   let anonymousAttemptCodes: PlaybackDiagnosticCode[] = [];
+  let signedInAttempted = false;
   const diagnostic = (status: Parameters<typeof writeVp9HlsStatus>[0]) => {
     if (options?.diagnosticEnabled) writeVp9HlsStatus(status);
   };
@@ -158,12 +161,50 @@ export async function resolveStreamingSource(
     requestedTier: options?.diagnosticTier,
   });
 
+  if (
+    options?.preferSignedIn &&
+    options.signedInYoutube?.session.logged_in &&
+    (options.onSignedInFallbackStart?.() ?? true)
+  ) {
+    signedInAttempted = true;
+    diagnostic({
+      code: "signed_in_fallback_started",
+      requestedTier: options?.diagnosticTier,
+      attemptCodes: [],
+    });
+    let signedInAttemptCodes: PlaybackDiagnosticCode[] = [];
+    let authenticated: StreamingSource | undefined;
+    try {
+      authenticated = await resolveSignedInSource(
+        options.signedInYoutube,
+        target,
+        options.signal,
+        codes => {
+          signedInAttemptCodes = codes;
+        },
+      );
+    } catch {
+      if (options.signal?.aborted) return undefined;
+      LOGGER.warn("Preferred signed-in source failed; trying reserve clients");
+    }
+    if (options.signal?.aborted) return undefined;
+    diagnostic({
+      code: authenticated ? "signed_in_fallback_ready" : "signed_in_fallback_failed",
+      requestedTier: options?.diagnosticTier,
+      hasHls: authenticated?.hasHlsManifest,
+      canGenerateHls: authenticated?.canGenerateHls,
+      attemptCodes: [],
+      signedInAttemptCodes,
+    });
+    if (authenticated) return authenticated;
+  }
+
   const resolved = await resolvePlaybackInfo(youtube, target, {
     signal: options?.signal,
     profile: mode,
     onFailure: attempts => {
       signedInOnly = needsSignedInPlayback(attempts);
-        shouldTrySignedIn = shouldTrySignedInPlayback(
+      shouldTrySignedIn = !signedInAttempted && shouldTrySignedInPlayback(
           attempts,
           options?.useSignedInOnSourceFailure === true,
         );

@@ -1,4 +1,5 @@
 import Logger from "@/utils/Logger";
+import {isHdrVideoFormat, streamQualityTier} from "@/utils/VideoQuality";
 import {Innertube, Misc, YT} from "@/utils/Youtube";
 
 const LOGGER = Logger.extend("VIDEO");
@@ -8,9 +9,29 @@ type Player = Innertube["session"]["player"];
 /** The best single-URL format that carries both video and audio. */
 export function chooseProgressiveFormat(
   info: Pick<YT.VideoInfo, "chooseFormat">,
-  options?: {excludeHdrVariants?: boolean},
+  options?: {excludeHdrVariants?: boolean; maxQualityTier?: number},
 ): Misc.Format | undefined {
   try {
+    if (options?.maxQualityTier) {
+      const formats = (info as YT.VideoInfo).streaming_data?.formats ?? [];
+      return formats
+        .filter(
+          format =>
+            format.has_video !== false &&
+            format.has_audio !== false &&
+            !!format.width &&
+            !!format.height &&
+            !!(format.url || format.signature_cipher || format.cipher) &&
+            streamQualityTier(format.width, format.height) <=
+              options.maxQualityTier! &&
+            (!options.excludeHdrVariants || !isHdrVideoFormat(format)),
+        )
+        .sort(
+          (left, right) =>
+            streamQualityTier(right.width!, right.height!) -
+            streamQualityTier(left.width!, left.height!),
+        )[0];
+    }
     return info.chooseFormat({
       type: "video+audio",
       quality: "best",

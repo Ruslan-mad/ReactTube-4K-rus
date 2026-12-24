@@ -166,6 +166,25 @@ export function isHdrVideoFormat(format: {
   });
 }
 
+/** Whether a Shorts video rendition must be removed from a prepared ladder. */
+export function shouldExcludeVideoFormatForShorts(
+  format: {
+    has_video?: boolean;
+    width?: number;
+    height?: number;
+    mime_type?: string;
+    color_info?: {transfer_characteristics?: string | number};
+  },
+  maxQualityTier?: number,
+  excludeHdr = true,
+): boolean {
+  if (format.has_video !== true) return false;
+  if (excludeHdr && isHdrVideoFormat(format)) return true;
+  if (maxQualityTier === undefined) return false;
+  if (!format.width || !format.height) return true;
+  return streamQualityTier(format.width, format.height) > maxQualityTier;
+}
+
 /** tvOS Shorts stay SDR unless an ordinary video screen explicitly opts in. */
 export function shouldExcludeHdrHlsForTvSurface(options: {
   isTv: boolean;
@@ -259,6 +278,8 @@ export interface HlsQualityPinOptions {
   codec?: HlsVideoCodecPreference;
   /** Remove HDR renditions before selecting or returning the master. */
   excludeHdrVariants?: boolean;
+  /** Exclude variants whose YouTube tier is above this ceiling. */
+  maxQualityTier?: number;
 }
 
 export interface HlsQualityPin {
@@ -293,22 +314,36 @@ export function pinHlsMasterToQuality(
         variantMatchesCodec(variant, options.codec!),
       )
     : allVariants;
+  const cappedVariants = options?.maxQualityTier
+    ? variants.filter(
+        variant =>
+          variant.tier > 0 && variant.tier <= options.maxQualityTier!,
+      )
+    : variants;
   const tiers = [
-    ...new Set(variants.map(variant => variant.tier).filter(Boolean)),
+    ...new Set(cappedVariants.map(variant => variant.tier).filter(Boolean)),
   ].sort((a, b) => b - a);
   const tier = options?.codec
     ? tiers.find(candidate => candidate <= wanted)
-    : pickQualityTier(tiers, wanted);
+    : options?.maxQualityTier
+      ? tiers.find(candidate => candidate <= wanted)
+      : pickQualityTier(tiers, wanted);
   if (tier === undefined) {
-    return {master, variants: options?.codec ? 0 : variants.length};
+    return {
+      master,
+      variants:
+        options?.codec || options?.maxQualityTier ? 0 : variants.length,
+    };
   }
 
-  const firstKept = variants.find(variant => variant.tier === tier);
+  const firstKept = cappedVariants.find(variant => variant.tier === tier);
 
   const dropped = new Set<number>();
   let kept = 0;
   for (const variant of allVariants) {
     if (
+      (!options?.maxQualityTier ||
+        (variant.tier > 0 && variant.tier <= options.maxQualityTier)) &&
       variant.tier === tier &&
       (!options?.codec || variantMatchesCodec(variant, options.codec))
     ) {

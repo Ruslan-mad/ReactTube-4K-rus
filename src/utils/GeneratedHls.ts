@@ -58,6 +58,7 @@ import {
   hlsMasterDataUri,
   isHdrVideoFormat,
   pinHlsMasterToQuality,
+  shouldExcludeVideoFormatForShorts,
 } from "@/utils/VideoQuality";
 import {YT} from "@/utils/Youtube";
 
@@ -93,6 +94,8 @@ export interface GeneratedHlsOptions {
   excludeHdrVariants?: boolean;
   /** Highest offered video height in pixels. */
   maxHeight?: number;
+  /** Highest YouTube quality tier to include; handles portrait dimensions. */
+  maxQualityTier?: number;
   /**
    * Pinned quality tier (e.g. 1080). The master then only lists that tier, or
    * the next lower one the video has, so the player cannot switch down.
@@ -198,9 +201,17 @@ export async function buildGeneratedHls(
         codec_preference: options?.allowAv1 ? ["avc1", "av01"] : ["avc1"],
         max_height: options?.maxHeight,
       },
-      format_filter: options?.excludeHdrVariants
-        ? format => !isHdrVideoFormat(format)
-        : undefined,
+      format_filter:
+        options?.maxQualityTier !== undefined
+          ? format =>
+              shouldExcludeVideoFormatForShorts(
+                format,
+                options.maxQualityTier,
+                options.excludeHdrVariants,
+              )
+          : options?.excludeHdrVariants
+            ? format => !isHdrVideoFormat(format)
+            : undefined,
     });
     if (options?.signal?.aborted) return undefined;
 

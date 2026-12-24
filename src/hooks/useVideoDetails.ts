@@ -183,11 +183,13 @@ async function pinYoutubeHls(
   fixedQuality: number | undefined,
   signal?: AbortSignal,
   excludeHdrVariants = false,
+  maxQualityTier?: number,
 ): Promise<string | undefined> {
   if (!url || (!fixedQuality && !excludeHdrVariants)) return undefined;
   try {
     const pinned = await pinRemoteHlsMaster(url, fixedQuality, signal, {
       excludeHdrVariants,
+      maxQualityTier,
     });
     if (pinned?.tier) {
       LOGGER.info(`YouTube HLS pinned to ${pinned.tier}p`);
@@ -416,7 +418,7 @@ export default function useVideoDetails(
   client?: InnerTubeClient,
   passedStartSeconds?: number,
   qualityOverride?: VideoQuality | null,
-  options?: {allowHdrVp9?: boolean},
+  options?: {allowHdrVp9?: boolean; tvShorts?: boolean},
 ) {
   // TODO: Refactor for future TV client usage?
   // TODO: Include actions like like/sub/addToWatchLater?
@@ -446,13 +448,17 @@ export default function useVideoDetails(
   const allowAv1 =
     selectedResolution === "hlsLocalAv1" || selectedResolution === "sabr";
   /** Pinned quality tier; `undefined` lets the player adapt. */
-  const fixedQuality = fixedVideoHeightForOverride(
-    appSettings,
-    qualityOverride,
-  );
+  const tvShorts =
+    options?.tvShorts === true &&
+    client === "TV" &&
+    Platform.OS === "ios" &&
+    Platform.isTV;
+  const fixedQuality = tvShorts
+    ? 1080
+    : fixedVideoHeightForOverride(appSettings, qualityOverride);
   const [autoState, setAutoState] = useState<AutomaticVideoState>();
   const autoRunRef = useRef(0);
-  const vlcEnabled = !!appSettings.vlcEnabled;
+  const vlcEnabled = !tvShorts && !!appSettings.vlcEnabled;
   const tvHighQuality =
     client === "TV" &&
     Platform.OS === "ios" &&
@@ -467,11 +473,13 @@ export default function useVideoDetails(
   });
   // Pinned high-quality tvOS playback uses YouTube's HLS VP9 rendition.
   // Auto, 1080p, VLC, phones, and authenticated-only streams keep their paths.
-  const playbackMode: PlaybackMode = tvHighQuality
-    ? "youtube-hls"
-    : configuredPlaybackMode;
+  const playbackMode: PlaybackMode = tvShorts
+    ? "generated"
+    : tvHighQuality
+      ? "youtube-hls"
+      : configuredPlaybackMode;
   const automatic =
-    selectedResolution === "auto" && !vlcEnabled && !tvHighQuality;
+    !tvShorts && selectedResolution === "auto" && !vlcEnabled && !tvHighQuality;
   /**
    * VLC plays the adaptive formats directly and needs uncapped clients — the
    * same chain the generated manifest uses. Neither the manifest nor a SABR
@@ -539,6 +547,7 @@ export default function useVideoDetails(
   useEffect(() => {
     let active = true;
     const sourceAbortController = new AbortController();
+    const sourceResolutionStartedAt = Date.now();
     // Shared only by this effect run: AutomaticPlayback can try several
     // modes, but a manual retry or quality change gets one fresh account try.
     const claimSignedInRetry = createSignedInRetryGate();
@@ -652,6 +661,7 @@ export default function useVideoDetails(
                 signedInYoutube: tvYoutube,
                 throwOnAccessDenied: true,
                 useSignedInOnSourceFailure: client === "TV",
+              preferSignedIn: tvShorts && !!tvYoutube?.session.logged_in,
                 diagnosticTier: fixedQuality,
                 diagnosticEnabled:
                   client === "TV" && Platform.OS === "ios" && Platform.isTV,
@@ -749,6 +759,7 @@ export default function useVideoDetails(
         signedInYoutube: tvYoutube,
         signal: sourceAbortController.signal,
         useSignedInOnSourceFailure: client === "TV",
+        preferSignedIn: tvShorts && !!tvYoutube?.session.logged_in,
         diagnosticTier: fixedQuality,
         diagnosticEnabled:
           client === "TV" && Platform.OS === "ios" && Platform.isTV,
@@ -775,7 +786,10 @@ export default function useVideoDetails(
         if (excludeHdrVariants) {
           const safeProgressiveFormat = chooseProgressiveFormat(
             streaming.info,
-            {excludeHdrVariants: true},
+            {
+              excludeHdrVariants: true,
+              maxQualityTier: tvShorts ? 1080 : undefined,
+            },
           );
           parsed.best_format = safeProgressiveFormat
             ? {
@@ -897,6 +911,7 @@ export default function useVideoDetails(
               allowAv1: sourceAllowsAv1,
               excludeHdrVariants,
               fixedQuality: sourceFixedQuality,
+              maxQualityTier: tvShorts ? 1080 : undefined,
               subtitles: nativeSubtitleOptions(streaming),
             }),
             pinYoutubeHls(
@@ -904,6 +919,7 @@ export default function useVideoDetails(
               sourceFixedQuality,
               sourceAbortController.signal,
               excludeHdrVariants,
+              tvShorts ? 1080 : undefined,
             ),
           ]);
           parsed.generated_hls_url = generated;
@@ -937,6 +953,9 @@ export default function useVideoDetails(
           writeVp9HlsStatus({
             code: "player_source_ready",
             requestedTier: fixedQuality,
+            prepMs: tvShorts
+              ? Math.max(0, Date.now() - sourceResolutionStartedAt)
+              : undefined,
             hasHls: !!(
               parsed.vp9_hdr_hls_url ||
               parsed.vp9_hls_url ||

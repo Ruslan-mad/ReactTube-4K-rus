@@ -73,7 +73,7 @@ const ENTRANCE_DURATION_MS = 260;
  * Android renders video into a SurfaceView, which ignores the opacity that
  * hides a preloaded short, so it only preloads metadata and streams there.
  */
-const PRELOAD_NEXT_PLAYER = Platform.OS === "ios";
+const PRELOAD_NEXT_PLAYER = Platform.OS === "ios" && Platform.isTV;
 
 /**
  * One short in the TV shorts player: full-bleed vertical video with metadata
@@ -128,7 +128,7 @@ export function TVShortItem({
     dislike,
     removeRating,
     trackWatchProgress,
-  } = useVideoDetails(videoId, "TV");
+  } = useVideoDetails(videoId, "TV", undefined, undefined, {tvShorts: true});
   const {parsedChannel} = useChannelDetails(YTVideoInfo?.channel_id ?? "");
   const subscription = useSubscriptionToggle(
     YTVideoInfo?.channel_id,
@@ -274,6 +274,7 @@ export function TVShortItem({
                   onPlaybackAdvanced={onPlaybackAdvanced}
                   playbackAttemptKey={playbackAttemptKey}
                   onProgress={data => {
+                    if (!active) return;
                     reportProgress(data.currentTime);
                     trackWatchProgress(data.currentTime);
                     const duration =

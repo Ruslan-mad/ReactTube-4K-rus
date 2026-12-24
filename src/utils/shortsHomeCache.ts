@@ -1,24 +1,29 @@
 import type {VideoData} from "@/extraction/Types";
 import {shortsStartSelector} from "@/screens/tv/shortsFeedModel";
+import {ShortsHomeCache} from "@/utils/shortsHomeCacheModel";
 
-let cachedShorts: VideoData[] = [];
-let cacheGeneration = 0;
+const cache = new ShortsHomeCache<VideoData>();
 
 /** Keep only compact, in-memory Shorts candidates from the current Home feed. */
-export function setShortsHomeCache(items: readonly VideoData[]) {
-  cachedShorts = items.map(item => ({...item}));
+export function setShortsHomeCache(
+  items: readonly VideoData[],
+  expectedGeneration?: number,
+) {
+  return cache.set(
+    items.map(item => ({...item})),
+    expectedGeneration,
+  );
 }
 
 export function getShortsHomeCache() {
-  return [...cachedShorts];
+  return cache.get();
 }
 
 export function getShortsHomeCacheGeneration() {
-  return cacheGeneration;
+  return cache.getGeneration();
 }
 
 export function clearShortsHomeCache() {
-  cacheGeneration += 1;
-  cachedShorts = [];
+  cache.clear();
   shortsStartSelector.reset();
 }
