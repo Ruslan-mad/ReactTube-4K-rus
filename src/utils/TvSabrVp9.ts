@@ -222,12 +222,10 @@ export async function prepareSabrVp9Media(
   if (resumeStarts) check(resumeStarts.length === video.total_segments);
   const videoSequence = resumeStarts ? sequenceAt(resumeStarts, targetMs) : 1;
   const audioSequence = sequenceAt(audioStarts, targetMs);
-  const read = resume
-    ? createResumeReader(source, resume.initialMs)
-    : undefined;
+  const read = createResumeReader(source, resume?.initialMs ?? 0);
   let primedAudio: Uint8Array | undefined;
   let first: Uint8Array;
-  if (resume && read && resumeStarts) {
+  if (resume && resumeStarts) {
     const videoStartMs = resumeStarts[videoSequence - 1];
     const audioStartMs = audioStarts[audioSequence - 1];
     Object.assign(resume, {
@@ -297,7 +295,7 @@ export async function prepareSabrVp9Media(
     [video.key, segmentStartsMs(durations)],
     [sound.key, audioStarts],
   ]);
-  let playhead = 0;
+  const pendingFragments = new Map<number, Promise<Uint8Array>>();
   return {
     manifest(base: string) {
       const master = [
@@ -326,10 +324,6 @@ export async function prepareSabrVp9Media(
       const starts = startsByKey.get(key);
       check(starts && sequence >= 1 && sequence <= starts.length);
       const start = starts[sequence - 1];
-      // Jump ahead on resume instead of downloading all preceding 4K segments.
-      if (!read && start - playhead > 30000)
-        source.seek(Math.max(0, start - 1500));
-      playhead = Math.max(playhead, start);
       if (key === sound.key && sequence === audioSequence && primedAudio) {
         const payload = primedAudio;
         primedAudio = undefined;
@@ -340,18 +334,35 @@ export async function prepareSabrVp9Media(
         firstVideo = undefined;
         return payload;
       }
-      const bytes = read
-        ? await read(key, sequence, start)
-        : await source.getSegment(key, sequence);
-      if (key !== video.key || !webm) return bytes;
-      const end =
-        diagnostic.schedule === "cues"
-          ? (starts[sequence] ?? video.duration_ms)
-          : undefined;
-      const fragment = remuxVp9Cluster(bytes, webm, sequence, track.fps, end);
-      if (diagnostic.schedule === "cues")
-        check(Math.abs(fragment.start - start) <= 1);
-      return fragment.data;
+      const segmentEnd =
+        key === sound.key
+          ? (starts[sequence] ?? Math.round(audioDuration))
+          : diagnostic.schedule === "measured"
+            ? undefined
+            : (starts[sequence] ?? video.duration_ms);
+      if (key !== video.key || !webm)
+        return read(key, sequence, start, segmentEnd);
+      // Duplicate local requests share the remux as well as the SABR read.
+      const existing = pendingFragments.get(sequence);
+      if (existing) return existing;
+      const fragment = read(key, sequence, start, segmentEnd).then(bytes => {
+        const result = remuxVp9Cluster(
+          bytes,
+          webm,
+          sequence,
+          track.fps,
+          segmentEnd,
+        );
+        if (diagnostic.schedule === "cues")
+          check(Math.abs(result.start - start) <= 1);
+        return result.data;
+      });
+      pendingFragments.set(sequence, fragment);
+      try {
+        return await fragment;
+      } finally {
+        pendingFragments.delete(sequence);
+      }
     },
   };
 }

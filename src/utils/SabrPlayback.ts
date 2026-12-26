@@ -62,6 +62,8 @@ type SabrVideoInfo = Pick<
 export interface SabrPlaybackOptions {
   /** Limit startup of a last-resort TV stream to one audio track. */
   primaryAudioOnly?: boolean;
+  /** Native Apple TV VOD only. */
+  coordinateSeeks?: boolean;
   /** Optional upper ladder step, independent from the AVC stream. */
   vp9?: SabrVp9Selection;
   resumeSeconds?: number;
@@ -428,19 +430,29 @@ export async function startSabrPlayback(
       ReturnType<typeof createResumeReader>
     >();
     const schedules = new Map<string, number[]>();
-    if (resume && !vp9Media) {
+    if (
+      !vp9Media &&
+      (resume || options.primaryAudioOnly || options.coordinateSeeks)
+    ) {
       for (const [key, owner] of sourceByKey) {
         if (!readers.has(owner))
-          readers.set(owner, createResumeReader(owner, resume.initialMs));
+          readers.set(owner, createResumeReader(owner, resume?.initialMs ?? 0));
         schedules.set(key, segmentStartsMs(index[key].durations));
       }
     }
     const readSegment = (key: string, sequence: number) => {
       const owner = sourceByKey.get(key);
       const read = owner && readers.get(owner);
-      const start = schedules.get(key)?.[sequence - 1];
+      const starts = schedules.get(key);
+      const start = starts?.[sequence - 1];
       return read && start !== undefined
-        ? read(key, sequence, start)
+        ? read(
+            key,
+            sequence,
+            start,
+            starts?.[sequence] ??
+              start + Math.round(index[key].durations[sequence - 1] * 1000),
+          )
         : sourceFor(key).getSegment(key, sequence);
     };
     /**

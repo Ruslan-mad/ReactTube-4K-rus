@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {Buffer} from "node:buffer";
 import test from "node:test";
 
+import {SabrSegmentSource} from "../node_modules/youtubei.js/dist/src/core/sabr/SabrSegmentSource.js";
 import {PlaybackAttemptController} from "../src/utils/PlaybackAttempt.ts";
 import {
   createResumeReader,
@@ -18,10 +19,14 @@ import {
 
 function element(id, ...payload) {
   const bytes = Buffer.concat(payload.map(part => Buffer.from(part)));
-  assert.ok(bytes.length < 127);
+  assert.ok(bytes.length < 16383);
   return Buffer.concat([
     Buffer.from(id, "hex"),
-    Buffer.from([128 + bytes.length]),
+    Buffer.from(
+      bytes.length < 127
+        ? [128 + bytes.length]
+        : [64 + (bytes.length >>> 8), bytes.length & 255],
+    ),
     bytes,
   ]);
 }
@@ -55,12 +60,12 @@ function webmInit(cues = true) {
   ]);
 }
 
-function cluster(time = 0, flags = 128) {
+function cluster(time = 0, flags = 128, lastFrameMs = 40) {
   return element(
     "1f43b675",
     element("e7", [time >>> 16, (time >>> 8) & 255, time & 255]),
     element("a3", [129, 0, 0, flags, 130, 73, 131, 66]),
-    element("a3", [129, 0, 40, 0, 134, 2, 3]),
+    element("a3", [129, lastFrameMs >>> 8, lastFrameMs & 255, 0, 134, 2, 3]),
   );
 }
 
@@ -299,7 +304,7 @@ test("SABR preflights the saved 10-minute position using separate VP9 Cues and A
   ]);
   await prepared.getSegment("313:", 4);
   assert.deepEqual(calls.slice(-2), [
-    ["seek", 598500],
+    ["seek", 600001],
     ["313:", 4],
   ]);
 });
@@ -344,4 +349,198 @@ test("shared SABR resume cursor waits for pending audio, deduplicates reads and 
   assert.equal(sequenceAt([0, 4900, 11350], 11350), 3);
   for (const invalid of [undefined, 0, -1, NaN, Infinity])
     assert.equal(sabrResume(invalid), undefined);
+});
+
+// Exercise the actual youtubei.js iterator, eviction, and corrective seeks.
+// Only the transport is synthetic. AAC and video don't share boundaries.
+async function seekFixture({resumeSeconds = 0, avc = false, window = 3} = {}) {
+  const videoKey = avc ? "137:" : "313:";
+  const audioKey = "140:";
+  const duration = 900000;
+  const videoStarts = Array.from({length: 180}, (_, i) => i * 5000);
+  const audioStarts = Array.from({length: 91}, (_, i) => i * 9900);
+  const seeks = [],
+    videoReads = [],
+    audioReads = [];
+  const resume = sabrResume(resumeSeconds);
+  const stream = {
+    position: resume?.initialMs ?? 0,
+    formats: [
+      {
+        key: videoKey,
+        itag: avc ? 137 : 313,
+        is_video: true,
+        total_segments: videoStarts.length,
+        duration_ms: duration,
+      },
+      {
+        key: audioKey,
+        itag: 140,
+        is_video: false,
+        total_segments: audioStarts.length,
+        duration_ms: duration,
+      },
+    ],
+    seek(time) {
+      this.position = time;
+      seeks.push(time);
+      for (const entry of this.formats) entry.furthest_end_ms = 0;
+    },
+    async *segments() {
+      const firstVideo = sequenceAt(videoStarts, this.position);
+      const firstAudio = sequenceAt(audioStarts, this.position);
+      yield {
+        format_key: videoKey,
+        is_init: true,
+        data: avc ? Buffer.from("init") : webmInit(videoStarts),
+      };
+      yield {format_key: audioKey, is_init: true, data: Buffer.from("aac")};
+      let v = firstVideo,
+        a = firstAudio;
+      while (v <= videoStarts.length || a <= audioStarts.length) {
+        const takeVideo =
+          (videoStarts[v - 1] ?? Infinity) <= (audioStarts[a - 1] ?? Infinity);
+        const n = takeVideo ? v++ : a++;
+        const entry = this.formats[takeVideo ? 0 : 1];
+        const starts = takeVideo ? videoStarts : audioStarts;
+        entry.furthest_end_ms = starts[n] ?? duration;
+        (takeVideo ? videoReads : audioReads).push(n);
+        yield {
+          format_key: entry.key,
+          sequence_number: n,
+          is_init: false,
+          data:
+            takeVideo && !avc
+              ? cluster(starts[n - 1], 128, 4960)
+              : Buffer.from([n]),
+        };
+      }
+    },
+  };
+  const source = new SabrSegmentSource(stream, {window});
+  assert.equal(typeof source.segmentStatus, "function");
+  await source.open();
+  const choice = pick([video]);
+  choice.diagnostic.resume = resume;
+  const vp9 = avc
+    ? undefined
+    : await prepareSabrVp9Media(choice, audio, source, {
+        [audioKey]: {
+          durations: audioStarts.map(
+            (start, i) => ((audioStarts[i + 1] ?? duration) - start) / 1000,
+          ),
+        },
+      });
+  const reader = createResumeReader(source, resume?.initialMs ?? 0);
+  const read = (key, starts, time) => {
+    const seq = sequenceAt(starts, time);
+    return vp9
+      ? vp9.getSegment(key, seq)
+      : reader(key, seq, starts[seq - 1], starts[seq] ?? duration);
+  };
+  const picture = ms => read(videoKey, videoStarts, ms);
+  const sound = ms => read(audioKey, audioStarts, ms);
+  const verify = async (ms, audioFirst = false) => {
+    const [image, track] = audioFirst
+      ? (await Promise.all([sound(ms), picture(ms)])).reverse()
+      : await Promise.all([picture(ms), sound(ms)]);
+    const expected = sequenceAt(videoStarts, ms);
+    if (avc) assert.equal(image[0], expected);
+    else {
+      const bytes = Buffer.from(image);
+      assert.equal(
+        bytes.readBigUInt64BE(bytes.indexOf("tfdt") + 8),
+        BigInt(videoStarts[expected - 1]),
+      );
+    }
+    assert.equal(track[0], sequenceAt(audioStarts, ms));
+  };
+  return {
+    source,
+    stream,
+    seeks,
+    videoReads,
+    audioReads,
+    picture,
+    sound,
+    verify,
+  };
+}
+
+test("fresh and resumed VP9 and AVC seek directly after changing direction, including audio-first jumps", async () => {
+  for (const avc of [false, true])
+    for (const resumeSeconds of [0, 5]) {
+      const f = await seekFixture({avc, resumeSeconds, window: avc ? 12 : 3});
+      await f.verify(resumeSeconds * 1000);
+      assert.deepEqual(f.seeks, []);
+      for (const [i, target] of [
+        600000, 60000, 300000, 330000, 355000, 0,
+      ].entries()) {
+        const before = f.videoReads.length;
+        await f.verify(target, i % 2 === 1);
+        assert.deepEqual(f.videoReads.slice(before), [target / 5000 + 1]);
+        assert.equal(f.seeks.length, i + 1);
+      }
+      await f.source.close();
+    }
+});
+
+test("SABR seeks inside both tracks when audio starts later, and reuses a short reverse jump", async () => {
+  const f = await seekFixture();
+  await f.verify(0);
+  await f.verify(604000, true);
+  assert.deepEqual(f.seeks, [603901]);
+  await f.verify(606000);
+  await f.verify(611000);
+  const count = f.videoReads.length;
+  await f.verify(604000);
+  assert.equal(f.videoReads.length, count);
+  assert.equal(f.seeks.length, 1);
+  await f.verify(616000);
+  assert.equal(f.videoReads.length, count + 1);
+  await f.verify(604000);
+  assert.equal(f.seeks.length, 2);
+  assert.equal(f.videoReads.at(-1), 121);
+  await f.source.close();
+});
+
+test("rapid distant seeks share pending remux, prioritize the latest pair and never reset a busy iterator", async () => {
+  const f = await seekFixture();
+  await f.verify(0);
+  const get = f.source.getSegment.bind(f.source);
+  let release;
+  const gate = new Promise(resolve => {
+    release = resolve;
+  });
+  f.source.getSegment = async (key, seq) => {
+    if (key === "313:" && seq === 2) await gate;
+    return get(key, seq);
+  };
+  const first = f.picture(5000);
+  const repeated = f.picture(5000);
+  const older = f.verify(600000);
+  const latest = f.verify(300000, true);
+  assert.deepEqual(f.seeks, []);
+  release();
+  const [a, b] = await Promise.all([first, repeated, older, latest]);
+  assert.equal(a, b);
+  assert.deepEqual(f.seeks, [300001, 600001]);
+  assert.deepEqual(f.videoReads, [1, 2, 61, 121]);
+  await f.source.close();
+});
+
+test("the Apple TV +600, -540, +240 route reaches 416.741 directly in the same VP9 session", async () => {
+  const f = await seekFixture();
+  for (const ms of [
+    0, 18924, 28892, 42181, 72176, 90446, 690440, 702667, 162661, 176741,
+  ]) {
+    await f.verify(ms);
+  }
+  const last = f.videoReads.length;
+  const previousSeeks = f.seeks.length;
+  await f.verify(416741, true);
+  assert.deepEqual(f.videoReads.slice(last), [84]);
+  assert.equal(f.seeks.length, previousSeeks + 1);
+  assert.ok(f.seeks.at(-1) >= 415800 && f.seeks.at(-1) < 420000);
+  await f.source.close();
 });

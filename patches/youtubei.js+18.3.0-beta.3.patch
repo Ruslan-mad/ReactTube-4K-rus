@@ -147,3 +147,37 @@ index 3a60669..13c15c0 100644
      const entries = [
          ...videos.map((video) => ({ name: video.name, segment_info: video.representation.segment_info })),
          ...audios.map((audio) => ({ name: audio.name, segment_info: audio.representation.segment_info }))
+diff --git a/node_modules/youtubei.js/dist/src/core/sabr/SabrSegmentSource.js b/node_modules/youtubei.js/dist/src/core/sabr/SabrSegmentSource.js
+--- a/node_modules/youtubei.js/dist/src/core/sabr/SabrSegmentSource.js
++++ b/node_modules/youtubei.js/dist/src/core/sabr/SabrSegmentSource.js
+@@ -93,6 +93,15 @@
+     async getInit(format_key) {
+         return (await this.#await(format_key, -1)).data;
+     }
++    /** Read-only snapshot for an external VOD seek coordinator. */
++    segmentStatus(format_key, sequence_number) {
++        return {
++            cached: this.#cache.get(format_key)?.get(sequence_number)?.data,
++            highest: this.#highest_seen.get(format_key),
++            // A response can contain segments not yet yielded by the iterator.
++            buffered_until_ms: this.#stream.formats.find((format) => format.key === format_key)?.furthest_end_ms
++        };
++    }
+     async getSegment(format_key, sequence_number) {
+         return (await this.#await(format_key, sequence_number)).data;
+     }
+diff --git a/node_modules/youtubei.js/dist/src/core/sabr/SabrSegmentSource.d.ts b/node_modules/youtubei.js/dist/src/core/sabr/SabrSegmentSource.d.ts
+--- a/node_modules/youtubei.js/dist/src/core/sabr/SabrSegmentSource.d.ts
++++ b/node_modules/youtubei.js/dist/src/core/sabr/SabrSegmentSource.d.ts
+@@ -29,6 +29,11 @@
+     open(): Promise<SabrFormat[]>;
+     /** The `#EXT-X-MAP` payload: the format's initialization segment. */
+     getInit(format_key: string): Promise<Uint8Array>;
++    segmentStatus(format_key: string, sequence_number: number): {
++        cached?: Uint8Array;
++        highest?: number;
++        buffered_until_ms?: number;
++    };
+     getSegment(format_key: string, sequence_number: number): Promise<Uint8Array>;
+     /**
+      * Repositions the stream. Everything cached past the target is dropped: after

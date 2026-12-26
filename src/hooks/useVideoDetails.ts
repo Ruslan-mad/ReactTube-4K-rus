@@ -186,6 +186,7 @@ async function startSabrIfPossible(
   mode: PlaybackMode,
   options: {
     youtube: Innertube;
+    coordinateSeeks?: boolean;
     resumeSeconds?: number;
     allowAv1?: boolean;
     excludeHdrVariants?: boolean;
@@ -206,6 +207,7 @@ async function startSabrIfPossible(
     videoId,
     client: streaming.client,
     resumeSeconds: options.resumeSeconds,
+    coordinateSeeks: options.coordinateSeeks,
     clientVersion: options.youtube.session.context.client.clientVersion,
     allowAv1: options.allowAv1,
     excludeHdrVariants: options.excludeHdrVariants,
@@ -781,6 +783,7 @@ export default function useVideoDetails(
               startSabrIfPossible(streaming, "sabr", {
                 youtube,
                 resumeSeconds: resumeFor(streaming),
+                coordinateSeeks: tvSystemPlayer && !tvShorts,
                 allowAv1: false,
                 excludeHdrVariants,
                 fixedQuality,
@@ -1028,6 +1031,7 @@ export default function useVideoDetails(
           const sabr = await startSabrIfPossible(streaming, playbackMode, {
             youtube,
             resumeSeconds: initialResumeSeconds,
+            coordinateSeeks: tvSystemPlayer && !tvShorts,
             allowAv1,
             excludeHdrVariants,
             fixedQuality,
