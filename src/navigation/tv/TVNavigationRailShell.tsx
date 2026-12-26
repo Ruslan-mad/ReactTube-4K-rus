@@ -1,6 +1,8 @@
 import {useNavigation, useNavigationState} from "@react-navigation/native";
 import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
+  AppState,
+  Platform,
   StyleSheet,
   TVFocusGuideView,
   useWindowDimensions,
@@ -14,6 +16,11 @@ import Animated, {
 } from "react-native-reanimated";
 
 import {TVRailItem} from "./TVNavigationRail";
+import {
+  canFocusRailItem,
+  createRailFocusController,
+  type RailFocusController,
+} from "./tvRailFocusController";
 
 import {useAccountContext} from "@/context/AccountContext";
 import {useYoutubeTVContext} from "@/context/YoutubeContext";
@@ -44,7 +51,7 @@ import {getShortsHomeCache} from "@/utils/shortsHomeCache";
 const COLLAPSE_DELAY = 50;
 
 const railRouteNames: Record<TVRailDestinationKey, string> = {
-  search: "Search",
+  search: "SearchScreen",
   home: "HomeFeed",
   subscriptions: "SubscriptionScreen",
   shorts: "ShortsLaunchScreen",
@@ -53,6 +60,20 @@ const railRouteNames: Record<TVRailDestinationKey, string> = {
   login: "LoginScreen",
   settings: "SettingsScreen",
 };
+
+const settingsRouteNames = new Set([
+  "Root",
+  "LanguageSelector",
+  "UILanguageSelector",
+  "PlayerSelector",
+  "PlayerResolutionSelector",
+  "VideoQualitySelector",
+  "TrackingSelector",
+  "LoudnessNormalizationSelector",
+  "PlaybackDiagnostics",
+  "ChannelSelector",
+  "SiriSettings",
+]);
 
 interface TVNavigationRailShellProps {
   children: React.ReactNode;
@@ -73,6 +94,11 @@ export function TVNavigationRailShell({children}: TVNavigationRailShellProps) {
   const signedIn = loginData?.accounts?.length > 0;
   const authenticated = Boolean(signedIn && youtubeTV?.session.logged_in);
 
+  // tvOS may autofocus the first button before the guide receives its refs.
+  // Limit only the first entry into this mounted rail, never an app resume.
+  const [initialHomeFocus, setInitialHomeFocus] = useState(
+    Platform.OS === "ios",
+  );
   const [expanded, setExpanded] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [focusedKey, setFocusedKey] = useState<TVRailDestinationKey>();
@@ -87,6 +113,18 @@ export function TVNavigationRailShell({children}: TVNavigationRailShellProps) {
   >({});
   const collapseTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const shortsLaunchPending = useRef(false);
+  const suppressShortsAutoFocus = useRef(false);
+  const focusedKeyRef = useRef<TVRailDestinationKey | undefined>(undefined);
+  const openDestinationRef = useRef<
+    ((key: TVRailDestinationKey, automatic: boolean) => void) | undefined
+  >(undefined);
+  const focusControllerRef = useRef<RailFocusController | undefined>(undefined);
+  if (!focusControllerRef.current) {
+    focusControllerRef.current = createRailFocusController((key, automatic) =>
+      openDestinationRef.current?.(key, automatic),
+    );
+  }
+  const focusController = focusControllerRef.current;
 
   const destinations = useMemo(
     () => getTVRailDestinations(signedIn),
@@ -111,7 +149,10 @@ export function TVNavigationRailShell({children}: TVNavigationRailShellProps) {
 
     // The nested stack reports its own route only after it has mounted; until
     // then the shell itself is the active route and shows the start entry.
-    return match ?? (activeRouteName === "Home" ? "home" : undefined);
+    if (match) return match;
+    if (activeRouteName === "Home") return "home";
+    if (settingsRouteNames.has(activeRouteName ?? "")) return "settings";
+    return undefined;
   }, [activeRouteName, destinations]);
 
   const railWidth = useSharedValue(getTVRailWidth(railState));
@@ -141,7 +182,13 @@ export function TVNavigationRailShell({children}: TVNavigationRailShellProps) {
     setRailDestinationRefs(target ? [target] : []);
   }, [destinations, lastFocusedKey]);
 
-  useEffect(() => () => clearTimeout(collapseTimeout.current), []);
+  useEffect(
+    () => () => {
+      clearTimeout(collapseTimeout.current);
+      focusController.cancel();
+    },
+    [focusController],
+  );
 
   const cancelCollapse = useCallback(() => {
     clearTimeout(collapseTimeout.current);
@@ -166,10 +213,38 @@ export function TVNavigationRailShell({children}: TVNavigationRailShellProps) {
   }, [activeRouteName]);
 
   useEffect(() => {
-    if (activeRouteName !== "ShortsLaunchScreen") {
+    if (hidden) focusController.cancel();
+  }, [focusController, hidden]);
+
+  useEffect(() => {
+    if (
+      activeRouteName === "VideoScreen" ||
+      activeRouteName === "ShortsLaunchScreen"
+    ) {
+      suppressShortsAutoFocus.current = true;
+      focusController.cancel();
+    }
+  }, [activeRouteName, focusController]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", nextState => {
+      if (nextState !== "active") {
+        suppressShortsAutoFocus.current = true;
+        focusController.cancel();
+      }
+    });
+    return () => subscription.remove();
+  }, [focusController]);
+
+  useEffect(() => {
+    if (
+      activeRouteName !== "ShortsLaunchScreen" &&
+      activeRouteName !== "VideoScreen" &&
+      selectedKey
+    ) {
       shortsLaunchPending.current = false;
     }
-  }, [activeRouteName]);
+  }, [activeRouteName, selectedKey]);
 
   useTVRemoteEvent(event => {
     if (hidden && event.eventType === "left") {
@@ -180,51 +255,51 @@ export function TVNavigationRailShell({children}: TVNavigationRailShellProps) {
 
     // Back closes the rail before it leaves the current screen.
     if (expanded && event.eventType === "menu") {
+      focusController.cancel();
       collapse();
     }
-  });
+  }, true);
 
   const openDestination = useCallback(
-    (key: TVRailDestinationKey) => {
-      collapse();
+    (key: TVRailDestinationKey, automatic = false) => {
+      if (!automatic) collapse();
 
       if (key === "shorts") {
         if (!authenticated) {
+          if (automatic) return;
           if (!shortsLaunchPending.current) {
             shortsLaunchPending.current = true;
             navigation.navigate("ShortsLaunchScreen");
           }
           return;
         }
+        if (shortsLaunchPending.current) return;
+        shortsLaunchPending.current = true;
+        suppressShortsAutoFocus.current = true;
         const videoId = shortsStartSelector.take(getShortsHomeCache());
         if (videoId) {
           navigation.navigate("VideoScreen", {videoId, reel: true});
           return;
         }
-        if (!shortsLaunchPending.current) {
-          shortsLaunchPending.current = true;
-          navigation.navigate("ShortsLaunchScreen");
-        }
+        navigation.navigate("ShortsLaunchScreen");
         return;
       }
 
       switch (key) {
-        case "search":
-          navigation.navigate("Search");
-          return;
         case "login":
           navigation.navigate("LoginScreen");
           return;
-        case "settings":
-          navigation.navigate("SettingsScreen");
-          return;
-        default:
-          // @ts-ignore nested drawer stack routes
-          navigation.navigate("Home", {screen: railRouteNames[key]});
+        default: {
+          const routeName = railRouteNames[key];
+          if (selectedKey === key) return;
+          // @ts-ignore nested Home tab routes
+          navigation.navigate("Home", {screen: routeName});
+        }
       }
     },
-    [authenticated, collapse, navigation],
+    [authenticated, collapse, navigation, selectedKey],
   );
+  openDestinationRef.current = openDestination;
 
   const railStyle = useAnimatedStyle(() => ({width: railWidth.value}));
   const planeStyle = useAnimatedStyle(() => ({
@@ -248,20 +323,33 @@ export function TVNavigationRailShell({children}: TVNavigationRailShellProps) {
     return (
       <TVRailItem
         destination={destination}
+        focusable={canFocusRailItem(key, initialHomeFocus)}
         focused={focusedKey === key}
         key={key}
         onBlur={() => {
+          focusController.blur(key);
+          if (focusedKeyRef.current === key) focusedKeyRef.current = undefined;
           setFocusedKey(current => (current === key ? undefined : current));
           scheduleCollapse();
         }}
         onFocus={() => {
+          if (!canFocusRailItem(key, initialHomeFocus)) return;
+          setInitialHomeFocus(false);
+          // A Top Shelf link may already have opened a player above Home.
+          if (Platform.OS === "ios" && !navigation.isFocused()) return;
           cancelCollapse();
+          focusedKeyRef.current = key;
           setFocusedKey(key);
           setLastFocusedKey(key);
           setExpanded(true);
           setHidden(false);
+          if (key !== "shorts") suppressShortsAutoFocus.current = false;
+          focusController.focus(key, {
+            authenticated,
+            suppressShortsAutoFocus: suppressShortsAutoFocus.current,
+          });
         }}
-        onPress={() => openDestination(key)}
+        onPress={() => focusController.activate(key)}
         railWidth={railWidth}
         ref={instance => {
           itemRefs.current[key] = instance;
@@ -272,7 +360,10 @@ export function TVNavigationRailShell({children}: TVNavigationRailShellProps) {
   };
 
   return (
-    <DrawerContextProvider onScreenFocused={collapse} setHideDrawer={setHidden}>
+    <DrawerContextProvider
+      onScreenFocused={collapse}
+      setHideDrawer={setHidden}
+      shouldDeferSearchFocus={expanded}>
       <View style={[styles.root, {backgroundColor: theme.colors.background}]}>
         <Animated.View
           style={[

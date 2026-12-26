@@ -1,0 +1,149 @@
+diff --git a/node_modules/youtubei.js/dist/src/types/HlsOptions.d.ts b/node_modules/youtubei.js/dist/src/types/HlsOptions.d.ts
+index a9017f3..f924b31 100644
+--- a/node_modules/youtubei.js/dist/src/types/HlsOptions.d.ts
++++ b/node_modules/youtubei.js/dist/src/types/HlsOptions.d.ts
+@@ -63,4 +63,20 @@ export interface HlsOptions extends StreamingInfoOptions {
+      * start-up latency knob, not a quality one.
+      */
+     max_video_renditions?: number;
++    /** Opt in to independent AVC/AAC index recovery for byte-range playback. */
++    recover_avc_aac?: {
++        /** Load only the first usable index per track type, best quality first. */
++        first_pair?: boolean;
++        signal?: AbortSignal;
++        claim_index?: (url: string) => boolean;
++        on_index: (entry: {
++            itag: number;
++            height?: number;
++            locale?: string;
++            result: 'ready' | 'failed';
++            httpStatus?: number;
++            redirected?: boolean;
++            expired?: boolean;
++        }) => void;
++    };
+ }
+diff --git a/node_modules/youtubei.js/dist/src/utils/HlsManifest.js b/node_modules/youtubei.js/dist/src/utils/HlsManifest.js
+index 3a60669..13c15c0 100644
+--- a/node_modules/youtubei.js/dist/src/utils/HlsManifest.js
++++ b/node_modules/youtubei.js/dist/src/utils/HlsManifest.js
+@@ -47,14 +47,19 @@ function quote(value) {
+  * One range request per rendition (a few KB), so the selection has to be made
+  * before this is called — see `pickVideoRenditions`.
+  */
+-async function getByteRanges(segment_info, actions) {
++async function getByteRanges(segment_info, actions, recovery) {
+     const response = await actions.session.http.fetch_function(segment_info.base_url, {
+         method: 'GET',
++        ...(recovery?.signal ? { signal: recovery.signal } : {}),
+         headers: {
+             ...Constants.STREAM_HEADERS,
+             Range: `bytes=${segment_info.index_range.start}-${segment_info.index_range.end}`
+         }
+     });
++    if (recovery) {
++        recovery.entry.httpStatus = response.status;
++        recovery.entry.redirected = response.redirected;
++    }
+     if (!response.ok)
+         throw new InnertubeError(`Could not read the segment index: HTTP ${response.status}`);
+     const sidx = parseSidx(new Uint8Array(await response.arrayBuffer()));
+@@ -226,6 +231,80 @@ function pickAudioRenditions(audio_sets) {
+     }
+     return selected;
+ }
++// Keep a failed index local to its rendition. Audio alternatives stay inside
++// the same track, including its language, description and DRC settings.
++async function recoverAvcAac(videos, audios, actions, recovery) {
++    const playlists = new Map();
++    const seen = new Set();
++    let first_error;
++    async function read(entry, representation, video) {
++        const name = `${video ? 'video' : 'audio'}-${sanitize(representation.uid)}.m3u8`;
++        if (seen.has(name) || recovery.signal?.aborted)
++            return;
++        seen.add(name);
++        const info = representation.segment_info;
++        if (recovery.claim_index && !recovery.claim_index(info.base_url))
++            return;
++        const result = {
++            itag: parseInt(representation.uid, 10),
++            ...(video ? { height: representation.height } : { locale: entry.set.language ?? 'und' }),
++            result: 'failed'
++        };
++        try {
++            const expires = new URL(info.base_url).searchParams.get('expire');
++            if (expires && /^\d{9,11}$/.test(expires))
++                result.expired = Number(expires) * 1000 <= Date.now();
++            const ranges = await getByteRanges(info, actions, { entry: result, signal: recovery.signal });
++            if (!ranges.length || ranges.some(range => !Number.isSafeInteger(range.offset) || range.offset < 0 ||
++                !Number.isSafeInteger(range.length) || range.length <= 0 || !Number.isFinite(range.duration) || range.duration <= 0))
++                throw new InnertubeError('Invalid segment index');
++            playlists.set(name, { name, content: renderMediaPlaylist(info, ranges) });
++            result.result = 'ready';
++            return { ...entry, name, representation };
++        }
++        catch (error) {
++            first_error ??= error;
++        }
++        finally {
++            recovery.on_index(result);
++        }
++    }
++    async function collect(entries, load) {
++        if (!recovery.first_pair)
++            return Promise.all(entries.map(load));
++        for (const entry of entries) {
++            if (recovery.signal?.aborted)
++                break;
++            const loaded = await load(entry);
++            if (loaded)
++                return [loaded];
++        }
++        return [];
++    }
++    const [video_results, audio_results] = await Promise.all([
++        collect(videos, entry => read(entry, entry.representation, true)),
++        collect(audios, async entry => {
++            const candidates = entry.set.representations
++                .filter(rep => isIndexed(rep.segment_info) && codecFamily(rep.codecs ?? entry.set.codecs) === 'mp4a')
++                .sort((a, b) => b.bitrate - a.bitrate);
++            for (const candidate of candidates) {
++                const loaded = await read(entry, candidate, false);
++                if (loaded)
++                    return loaded;
++            }
++        })
++    ]);
++    const ready_videos = video_results.filter(Boolean);
++    const ready_audios = audio_results.filter(Boolean);
++    if (!ready_videos.length || !ready_audios.length || recovery.signal?.aborted)
++        throw first_error ?? new InnertubeError('No complete AVC/AAC pair');
++    if (!ready_audios.some(entry => entry.is_default))
++        ready_audios[0].is_default = true;
++    return {
++        master: renderMaster(ready_videos, ready_audios),
++        playlists: [...ready_videos, ...ready_audios].map(entry => playlists.get(entry.name))
++    };
++}
+ function renderMaster(videos, audios) {
+     const lines = ['#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-INDEPENDENT-SEGMENTS'];
+     for (const audio of audios) {
+@@ -326,13 +405,16 @@ export async function toHLS(streaming_data, is_post_live_dvr = false, url_transf
+     // codec when selecting the formats for the SabrStream instead.
+     const usable_video_sets = is_segments ? restrictToSabrIndex(video_sets, options.sabr) : video_sets;
+     const usable_audio_sets = is_segments ? restrictToSabrIndex(audio_sets, options.sabr) : audio_sets;
+-    const videos = pickVideoRenditions(usable_video_sets, options);
++    const recovery = !is_segments && options.recover_avc_aac;
++    const videos = pickVideoRenditions(usable_video_sets, recovery ? { ...options, codec_preference: ['avc1'] } : options);
+     const audios = pickAudioRenditions(usable_audio_sets);
+     if (!videos.length)
+         throw new InnertubeError('No usable video renditions. The formats are either SABR-only, not mp4, or carry no segment index.');
+     if (!audios.length)
+         throw new InnertubeError('No usable audio renditions. The formats are either SABR-only, not mp4, or carry no segment index.');
+     Log.info(TAG_, `Building HLS for ${videos.length} video and ${audios.length} audio renditions`);
++    if (recovery)
++        return recoverAvcAac(videos, audios, actions, recovery);
+     const entries = [
+         ...videos.map((video) => ({ name: video.name, segment_info: video.representation.segment_info })),
+         ...audios.map((audio) => ({ name: audio.name, segment_info: audio.representation.segment_info }))

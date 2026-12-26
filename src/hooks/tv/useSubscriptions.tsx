@@ -1,17 +1,19 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 
+import {createSingleFlightGate} from "./singleFlightGate";
+
 import {useYoutubeTVContext} from "@/context/YoutubeContext";
 import {parseObservedArrayHorizontalData} from "@/extraction/ArrayExtraction";
 import {
   parseSubscribedChannels,
   SubscribedChannel,
 } from "@/extraction/subscribedChannels";
-import Logger from "@/utils/Logger";
 import {useTranslation} from "@/localization";
 import {
   buildSubscriptionFeed,
   type SubscriptionFeedPage,
 } from "@/screens/tv/subscriptionsFeedModel";
+import Logger from "@/utils/Logger";
 import {YTNodes, YTTV} from "@/utils/Youtube";
 
 const LOGGER = Logger.extend("SUBS");
@@ -30,6 +32,7 @@ export default function useSubscriptions() {
   );
   const subFeed = useRef<YTTV.SubscriptionsFeed>(undefined);
   const pages = useRef<SubscriptionFeedPage[]>([]);
+  const continuationGate = useRef(createSingleFlightGate());
   // Each fetch takes a number, so a response that arrives after the user has
   // switched to another channel is dropped instead of replacing the feed.
   const fetchCount = useRef(0);
@@ -49,6 +52,7 @@ export default function useSubscriptions() {
       }
 
       const fetchId = ++fetchCount.current;
+      continuationGate.current.reset();
       setError(undefined);
       // The filtered page is the one a channel tab of the TV subscriptions
       // page opens; it has the same layout as the unfiltered one.
@@ -114,6 +118,8 @@ export default function useSubscriptions() {
     }
 
     const fetchId = fetchCount.current;
+    const requestId = continuationGate.current.start();
+    if (requestId === undefined) return;
     try {
       const update = await current.getContinuation();
       // A refresh or channel switch invalidates this continuation response.
@@ -134,6 +140,8 @@ export default function useSubscriptions() {
       if (fetchCount.current !== fetchId) return;
       LOGGER.warn("Error fetching subscriptions continuation: ", reason);
       setError(reason);
+    } finally {
+      continuationGate.current.finish(requestId);
     }
   }, [labels]);
 

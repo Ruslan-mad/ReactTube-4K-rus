@@ -3,6 +3,8 @@ import {useEffect, useRef, useState} from "react";
 import {showMessage} from "./ShowFlashMessageHelper";
 
 import {useTranslation} from "@/localization";
+import {createTimedAbortController} from "@/utils/TimedAbortController";
+import {valueForVideo} from "@/utils/VideoBoundState";
 
 interface SkipSegment {
   startSegment: number;
@@ -20,21 +22,17 @@ interface APIResponse {
   description: string;
 }
 
-export async function getSponsorBlockValues(id: string) {
+export async function getSponsorBlockValues(id: string, signal?: AbortSignal) {
   const result = await fetch(
     "https://sponsor.ajay.app/api/skipSegments?" +
       new URLSearchParams({
         videoID: id,
       }),
+    {signal},
   );
 
-  if (result.status !== 200) {
-    console.log("URL: ", result.url);
-    console.log("Response code: ", result.status);
-    return [];
-  }
+  if (result.status !== 200) return [];
   const json: APIResponse[] = await result.json();
-  console.log("JSON: ", json);
   // TODO: Maybe sort by startTimestamp if not done by API?
 
   const skipSegments = json.map(mapToSkipSegment);
@@ -65,16 +63,39 @@ export function useSponsorBlock(
   seek: (seconds: number) => void,
 ) {
   const {t} = useTranslation();
-  const [segments, setSegments] = useState<SkipSegment[]>([]);
+  const [segmentData, setSegmentData] = useState<{
+    videoID: string;
+    value: SkipSegment[];
+  }>();
+  const segments = valueForVideo(segmentData, videoID) ?? [];
   const currentSegment = useRef(0);
 
   // TODO: Add check of settings if enabled?
 
   useEffect(() => {
-    // TODO: Check if videoID undefined
-    console.log("Fetching SponsorBlock Segments");
-    getSponsorBlockValues(videoID).then(setSegments).catch(console.warn);
+    const request = createTimedAbortController(12_000);
+    let active = true;
     currentSegment.current = 0;
+    getSponsorBlockValues(videoID, request.signal)
+      .then(result => {
+        if (active && !request.signal.aborted) {
+          setSegmentData({videoID, value: result});
+        }
+      })
+      .catch(error => {
+        if (active && !request.signal.aborted) {
+          console.warn(
+            "SponsorBlock request failed",
+            error instanceof Error ? error.name : "unknown",
+          );
+        }
+      })
+      .finally(request.dispose);
+    return () => {
+      active = false;
+      request.abort();
+      request.dispose();
+    };
   }, [videoID]);
 
   useEffect(() => {

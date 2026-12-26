@@ -21,17 +21,18 @@ import {
   sabrPlaybackClients,
 } from "@/utils/PlaybackResolver";
 import {parsePlayerResolution} from "@/utils/PlayerResolution";
+import {writeVp9HlsStatus} from "@/utils/Vp9HlsStatus";
 import {Innertube, YT, YTNodes} from "@/utils/Youtube";
 import {poTokenForClient, poTokenMinter} from "@/utils/potoken/PoTokenProvider";
 import {
   isMembersOnlyFailure,
   needsSignedInPlayback,
   sanitizePlaybackAttemptCodes,
+  sanitizePlaybackAttemptFailures,
   shouldTrySignedInPlayback,
   type PlaybackDiagnosticCode,
 } from "@/utils/signedInPlayback";
 import {hasPlaybackTracking} from "@/utils/watchHistory";
-import {writeVp9HlsStatus} from "@/utils/Vp9HlsStatus";
 
 const LOGGER = Logger.extend("PLAYBACK");
 
@@ -74,6 +75,9 @@ export interface StreamingSource {
    * HLS, no SABR).
    */
   authenticated?: boolean;
+  /** Safe failure summary from a TV HLS recovery attempt, for final diagnostics. */
+  recoveryAttemptCodes?: PlaybackDiagnosticCode[];
+  recoveryAttemptFailures?: ReturnType<typeof sanitizePlaybackAttemptFailures>;
 }
 
 /**
@@ -138,6 +142,10 @@ export async function resolveStreamingSource(
     onSignedInFallbackStart?: () => boolean;
     /** Try the already authenticated TV session before the anonymous chain. */
     preferSignedIn?: boolean;
+    /** Fetch only /player when a caller has a separate source for metadata. */
+    playerOnly?: boolean;
+    /** Retry a small HLS-capable client set before using a non-HLS TV source. */
+    retryHlsOnly?: boolean;
   },
 ): Promise<StreamingSource | undefined> {
   const mode = options?.mode ?? "generated";
@@ -152,6 +160,14 @@ export async function resolveStreamingSource(
   let membersOnly = false;
   let accessDenied = false;
   let anonymousAttemptCodes: PlaybackDiagnosticCode[] = [];
+  let anonymousAttemptFailures: ReturnType<
+    typeof sanitizePlaybackAttemptFailures
+  > = [];
+  let anonymousAttempts: {status?: string; error?: string}[] = [];
+  let recoveryAttemptCodes: PlaybackDiagnosticCode[] | undefined;
+  let recoveryAttemptFailures:
+    | ReturnType<typeof sanitizePlaybackAttemptFailures>
+    | undefined;
   let signedInAttempted = false;
   const diagnostic = (status: Parameters<typeof writeVp9HlsStatus>[0]) => {
     if (options?.diagnosticEnabled) writeVp9HlsStatus(status);
@@ -173,14 +189,18 @@ export async function resolveStreamingSource(
       attemptCodes: [],
     });
     let signedInAttemptCodes: PlaybackDiagnosticCode[] = [];
+    let signedInAttemptFailures = [] as ReturnType<
+      typeof sanitizePlaybackAttemptFailures
+    >;
     let authenticated: StreamingSource | undefined;
     try {
       authenticated = await resolveSignedInSource(
         options.signedInYoutube,
         target,
         options.signal,
-        codes => {
+        (codes, failures) => {
           signedInAttemptCodes = codes;
+          signedInAttemptFailures = failures;
         },
       );
     } catch {
@@ -189,26 +209,34 @@ export async function resolveStreamingSource(
     }
     if (options.signal?.aborted) return undefined;
     diagnostic({
-      code: authenticated ? "signed_in_fallback_ready" : "signed_in_fallback_failed",
+      code: authenticated
+        ? "signed_in_fallback_ready"
+        : "signed_in_fallback_failed",
       requestedTier: options?.diagnosticTier,
       hasHls: authenticated?.hasHlsManifest,
       canGenerateHls: authenticated?.canGenerateHls,
       attemptCodes: [],
       signedInAttemptCodes,
+      signedInAttemptFailures,
     });
     if (authenticated) return authenticated;
   }
 
-  const resolved = await resolvePlaybackInfo(youtube, target, {
+  let resolved = await resolvePlaybackInfo(youtube, target, {
     signal: options?.signal,
     profile: mode,
+    playerOnly: options?.playerOnly,
     onFailure: attempts => {
       signedInOnly = needsSignedInPlayback(attempts);
-      shouldTrySignedIn = !signedInAttempted && shouldTrySignedInPlayback(
+      shouldTrySignedIn =
+        !signedInAttempted &&
+        shouldTrySignedInPlayback(
           attempts,
           options?.useSignedInOnSourceFailure === true,
         );
       anonymousAttemptCodes = sanitizePlaybackAttemptCodes(attempts);
+      anonymousAttemptFailures = sanitizePlaybackAttemptFailures(attempts);
+      anonymousAttempts = attempts;
       membersOnly = isMembersOnlyFailure(attempts);
       accessDenied =
         attempts.length > 0 &&
@@ -230,6 +258,7 @@ export async function resolveStreamingSource(
         variantCount: attempts.length,
         failureClass,
         attemptCodes: anonymousAttemptCodes,
+        attemptFailures: sanitizePlaybackAttemptFailures(attempts),
       });
     },
     poTokenFor: videoId ? poTokenForClient(videoId) : undefined,
@@ -281,6 +310,83 @@ export async function resolveStreamingSource(
       ].some(f => f.has_video && (f.url || f.signature_cipher)),
   });
 
+  const resolvedCanGenerateHls =
+    !!resolved &&
+    PLAYBACK_CLIENTS_FULL_BYTE_RANGE.includes(resolved.client as any) &&
+    hasIndexedMp4Formats(resolved.info);
+  const needsHlsRecovery =
+    !!resolved &&
+    !resolved.info.streaming_data?.hls_manifest_url &&
+    !resolvedCanGenerateHls;
+  const hasOnlyTransientFailures =
+    !resolved &&
+    anonymousAttempts.length > 0 &&
+    anonymousAttempts.every(
+      attempt =>
+        !attempt.status &&
+        (/network|fetch|socket|connection|dns|timeout|timed out/i.test(
+          attempt.error ?? "",
+        ) ||
+          /\b5\d\d\b/.test(attempt.error ?? "")),
+    );
+  // Retry a bounded HLS client set once after a non-HLS reserve response or a
+  // transient chain failure. Access denials and unavailable responses do not.
+  if (
+    options?.retryHlsOnly &&
+    (needsHlsRecovery || hasOnlyTransientFailures) &&
+    !options.signal?.aborted
+  ) {
+    diagnostic({
+      code: "source_resolution_started",
+      recoveryStage: "hls_retry",
+      requestedTier: options.diagnosticTier,
+      client: resolved?.client,
+      attemptCodes: [],
+    });
+    const recovery = await resolvePlaybackInfo(youtube, target, {
+      signal: options.signal,
+      profile: mode,
+      playerOnly: true,
+      poTokenFor: videoId ? poTokenForClient(videoId) : undefined,
+      clients: ["VISIONOS", "IOS", "TV_SIMPLY", "ANDROID_VR"],
+      accept: info =>
+        info.playability_status?.status === "OK" &&
+        !!info.streaming_data?.hls_manifest_url,
+      acceptFallback: null,
+      onFailure: attempts => {
+        anonymousAttemptCodes = sanitizePlaybackAttemptCodes(attempts);
+        anonymousAttemptFailures = sanitizePlaybackAttemptFailures(attempts);
+        diagnostic({
+          code: "source_resolution_failed",
+          recoveryStage: "hls_retry",
+          requestedTier: options.diagnosticTier,
+          variantCount: attempts.length,
+          failureClass: attempts.some(attempt => attempt.status)
+            ? "other"
+            : "network",
+          attemptCodes: anonymousAttemptCodes,
+          attemptFailures: anonymousAttemptFailures,
+        });
+      },
+    });
+    if (recovery?.info.streaming_data?.hls_manifest_url) {
+      resolved = recovery;
+      diagnostic({
+        code: "source_resolution_ready",
+        recoveryStage: "hls_retry",
+        requestedTier: options.diagnosticTier,
+        client: recovery.client,
+        hasHls: true,
+        attemptCodes: [],
+      });
+    } else {
+      if (resolved) {
+        recoveryAttemptCodes = anonymousAttemptCodes;
+        recoveryAttemptFailures = anonymousAttemptFailures;
+      }
+    }
+  }
+
   if (!resolved) {
     if (options?.signal?.aborted) return undefined;
     if (
@@ -294,24 +400,35 @@ export async function resolveStreamingSource(
         attemptCodes: anonymousAttemptCodes,
       });
       let signedInAttemptCodes: PlaybackDiagnosticCode[] = [];
+      let signedInAttemptFailures = [] as ReturnType<
+        typeof sanitizePlaybackAttemptFailures
+      >;
       const authenticated = await resolveSignedInSource(
         options.signedInYoutube,
         target,
         options.signal,
-        codes => {
+        (codes, failures) => {
           signedInAttemptCodes = codes;
+          signedInAttemptFailures = failures;
         },
       );
       if (options.signal?.aborted) return undefined;
       if (authenticated || options.signal?.aborted) {
         diagnostic({
-          code: authenticated ? "signed_in_fallback_ready" : "signed_in_fallback_failed",
+          code: authenticated
+            ? "signed_in_fallback_ready"
+            : "signed_in_fallback_failed",
           requestedTier: options?.diagnosticTier,
           hasHls: authenticated?.hasHlsManifest,
           canGenerateHls: authenticated?.canGenerateHls,
           attemptCodes: anonymousAttemptCodes,
           signedInAttemptCodes,
+          signedInAttemptFailures,
         });
+        if (authenticated) {
+          authenticated.recoveryAttemptCodes = anonymousAttemptCodes;
+          authenticated.recoveryAttemptFailures = anonymousAttemptFailures;
+        }
         return authenticated;
       }
       diagnostic({
@@ -319,6 +436,7 @@ export async function resolveStreamingSource(
         requestedTier: options?.diagnosticTier,
         attemptCodes: anonymousAttemptCodes,
         signedInAttemptCodes,
+        signedInAttemptFailures,
       });
     }
     if (options?.throwOnAccessDenied && (signedInOnly || accessDenied)) {
@@ -330,6 +448,60 @@ export async function resolveStreamingSource(
       );
     }
     return undefined;
+  }
+
+  if (
+    options?.retryHlsOnly &&
+    !resolved.info.streaming_data?.hls_manifest_url &&
+    !resolvedCanGenerateHls &&
+    options.useSignedInOnSourceFailure &&
+    options.signedInYoutube?.session.logged_in &&
+    (options.onSignedInFallbackStart?.() ?? true)
+  ) {
+    let signedInAttemptCodes: PlaybackDiagnosticCode[] = [];
+    let signedInAttemptFailures = [] as ReturnType<
+      typeof sanitizePlaybackAttemptFailures
+    >;
+    const authenticated = await resolveSignedInSource(
+      options.signedInYoutube,
+      target,
+      options.signal,
+      (codes, failures) => {
+        signedInAttemptCodes = codes;
+        signedInAttemptFailures = failures;
+      },
+    );
+    if (authenticated?.canGenerateHls) {
+      authenticated.recoveryAttemptCodes = anonymousAttemptCodes;
+      authenticated.recoveryAttemptFailures = [
+        ...anonymousAttemptFailures,
+        ...signedInAttemptFailures,
+      ];
+      diagnostic({
+        code: "signed_in_fallback_ready",
+        requestedTier: options.diagnosticTier,
+        hasHls: authenticated.hasHlsManifest,
+        canGenerateHls: authenticated.canGenerateHls,
+        attemptCodes: anonymousAttemptCodes,
+        attemptFailures: anonymousAttemptFailures,
+        signedInAttemptCodes,
+        signedInAttemptFailures,
+      });
+      return authenticated;
+    }
+    diagnostic({
+      code: "signed_in_fallback_failed",
+      requestedTier: options.diagnosticTier,
+      attemptCodes: anonymousAttemptCodes,
+      attemptFailures: anonymousAttemptFailures,
+      signedInAttemptCodes,
+      signedInAttemptFailures,
+    });
+    recoveryAttemptCodes = anonymousAttemptCodes;
+    recoveryAttemptFailures = [
+      ...anonymousAttemptFailures,
+      ...signedInAttemptFailures,
+    ];
   }
 
   const hasHlsManifest = !!resolved.info.streaming_data?.hls_manifest_url;
@@ -383,6 +555,8 @@ export async function resolveStreamingSource(
     hasHlsManifest,
     canGenerateHls,
     canUseSabr,
+    recoveryAttemptCodes,
+    recoveryAttemptFailures,
   };
 }
 
@@ -399,7 +573,10 @@ export async function resolveSignedInSource(
   signedInYoutube: Innertube,
   target: string | YTNodes.NavigationEndpoint,
   signal?: AbortSignal,
-  onFailure?: (codes: PlaybackDiagnosticCode[]) => void,
+  onFailure?: (
+    codes: PlaybackDiagnosticCode[],
+    failures: ReturnType<typeof sanitizePlaybackAttemptFailures>,
+  ) => void,
 ): Promise<StreamingSource | undefined> {
   const resolved = await resolvePlaybackInfo(signedInYoutube, target, {
     signal,
@@ -418,7 +595,12 @@ export async function resolveSignedInSource(
         ...(info.streaming_data?.formats ?? []),
         ...(info.streaming_data?.adaptive_formats ?? []),
       ].some(f => f.has_video && (f.url || f.signature_cipher)),
-    onFailure: attempts => onFailure?.(sanitizePlaybackAttemptCodes(attempts)),
+    onFailure: attempts => {
+      onFailure?.(
+        sanitizePlaybackAttemptCodes(attempts),
+        sanitizePlaybackAttemptFailures(attempts),
+      );
+    },
   });
 
   if (!resolved) {

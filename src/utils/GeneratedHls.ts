@@ -47,6 +47,10 @@
  */
 import {Directory, File, Paths} from "expo-file-system";
 
+import {
+  isAvcAacCandidate,
+  type collectGeneratedHlsIndexes,
+} from "@/utils/GeneratedHlsFallback";
 import Logger from "@/utils/Logger";
 import {
   addSubtitlesToMasterPlaylist,
@@ -60,7 +64,7 @@ import {
   pinHlsMasterToQuality,
   shouldExcludeVideoFormatForShorts,
 } from "@/utils/VideoQuality";
-import {YT} from "@/utils/Youtube";
+import type {Misc, YT} from "@/utils/Youtube";
 
 const LOGGER = Logger.extend("PLAYBACK");
 
@@ -108,6 +112,16 @@ export interface GeneratedHlsOptions {
   subtitles?: {
     tracks: SubtitleTrack[];
     label: (track: SubtitleTrack) => string;
+  };
+  /** Receives the raw error in process so callers can store a safe summary. */
+  onFailure?: (error: unknown) => void;
+  /** Limit Apple TV Shorts to the first playable AVC and default AAC pair. */
+  shortsFormats?: ReadonlySet<Misc.Format>;
+  /** Optional recovery for indexed AVC/AAC sources. */
+  recoverAvcAac?: {
+    signal: AbortSignal;
+    on_index: ReturnType<typeof collectGeneratedHlsIndexes>["record"];
+    claim_index: (url: string) => boolean;
   };
 }
 
@@ -184,13 +198,16 @@ function withAbsoluteReferences(
  *   YouTube's own manifest.
  */
 export async function buildGeneratedHls(
-  info: YT.VideoInfo,
+  info: Pick<YT.VideoInfo, "basic_info" | "toHLS">,
   videoId: string,
   options?: GeneratedHlsOptions,
 ): Promise<string | undefined> {
   const started = Date.now();
   if (options?.signal?.aborted) return undefined;
   let directory: Directory | undefined;
+  const recovery = options?.recoverAvcAac;
+  const shortsFormats = options?.shortsFormats;
+  if (shortsFormats && !shortsFormats.size) return undefined;
 
   try {
     const manifest = await info.toHLS({
@@ -200,20 +217,28 @@ export async function buildGeneratedHls(
         // does not reach.
         codec_preference: options?.allowAv1 ? ["avc1", "av01"] : ["avc1"],
         max_height: options?.maxHeight,
+        recover_avc_aac:
+          recovery && shortsFormats
+            ? {...recovery, first_pair: true}
+            : recovery,
       },
-      format_filter:
-        options?.maxQualityTier !== undefined
+      format_filter: shortsFormats
+        ? format => !shortsFormats.has(format)
+        : options?.recoverAvcAac ||
+            options?.maxQualityTier !== undefined ||
+            options?.excludeHdrVariants
           ? format =>
-              shouldExcludeVideoFormatForShorts(
-                format,
-                options.maxQualityTier,
-                options.excludeHdrVariants,
-              )
-          : options?.excludeHdrVariants
-            ? format => !isHdrVideoFormat(format)
-            : undefined,
+              (!!recovery && !isAvcAacCandidate(format)) ||
+              (options.maxQualityTier !== undefined
+                ? shouldExcludeVideoFormatForShorts(
+                    format,
+                    options.maxQualityTier,
+                    options.excludeHdrVariants,
+                  )
+                : !!options.excludeHdrVariants && !isHdrVideoFormat(format))
+          : undefined,
     });
-    if (options?.signal?.aborted) return undefined;
+    if (options?.signal?.aborted || recovery?.signal.aborted) return undefined;
 
     // A fresh directory per call: the previous round's segment URLs are bound
     // to an expired session and must not live on.
@@ -284,6 +309,7 @@ export async function buildGeneratedHls(
 
     return source;
   } catch (error: any) {
+    options?.onFailure?.(error);
     try {
       if (directory?.exists) directory.delete();
     } catch {

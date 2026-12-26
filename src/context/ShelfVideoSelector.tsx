@@ -1,14 +1,10 @@
 import {useNavigation} from "@react-navigation/native";
-import React, {createContext, useContext, useState} from "react";
+import React, {createContext, useCallback, useContext, useMemo} from "react";
 
 import {ElementData} from "@/extraction/Types";
 import {RootNavProp} from "@/navigation/RootStackNavigator";
 
-interface ShelfVideo {
-  selectedVideo?: ElementData;
-}
-
-interface ShelfVideoContextValue extends ShelfVideo {
+interface ShelfVideoContextValue {
   setSelectedVideo: (video?: ElementData) => void;
   onElementFocused?: () => void;
 }
@@ -28,25 +24,17 @@ export default function ShelfVideoSelectorProvider({
   children,
   onElementFocused,
 }: Props) {
-  // TODO: Remove State as not used anymore
-  const [shelfData] = useState<ShelfVideo>({});
   const navigation = useNavigation<RootNavProp>();
-
-  const value: ShelfVideoContextValue = {
-    ...shelfData,
-    setSelectedVideo: video => {
-      // setShelfData({
-      //   selectedVideo: video,
-      // });
-      // setTimeout(() => {
-      //   navigation.navigate("VideoMenuContext");
-      // }, 1000);
-      if (video) {
-        navigation.navigate("VideoMenuContext", {element: video});
-      }
+  const setSelectedVideo = useCallback(
+    (video?: ElementData) => {
+      if (video) navigation.navigate("VideoMenuContext", {element: video});
     },
-    onElementFocused,
-  };
+    [navigation],
+  );
+  const value = useMemo(
+    () => ({setSelectedVideo, onElementFocused}),
+    [onElementFocused, setSelectedVideo],
+  );
 
   return <ShelfVideoContext.Provider value={value} children={children} />;
 }

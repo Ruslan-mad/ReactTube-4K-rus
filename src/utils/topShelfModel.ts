@@ -33,6 +33,25 @@ export interface TopShelfSnapshot {
   items: TopShelfCard[];
 }
 
+export function areTopShelfCardsEqual(
+  previous: readonly TopShelfCard[],
+  next: readonly TopShelfCard[],
+): boolean {
+  return (
+    previous.length === next.length &&
+    previous.every((card, index) => {
+      const candidate = next[index];
+      if (!candidate) return false;
+      return (
+        card.id === candidate.id &&
+        card.title === candidate.title &&
+        card.channel === candidate.channel &&
+        card.imageURL === candidate.imageURL
+      );
+    })
+  );
+}
+
 export function isAllowedTopShelfImageURL(value: string) {
   try {
     const url = new URL(value);

@@ -28,7 +28,18 @@
 import MediaServer from "../../modules/media-server";
 
 import Logger from "@/utils/Logger";
-import {fitsVideoQuality, isHdrVideoFormat} from "@/utils/VideoQuality";
+import {
+  createResumeReader,
+  sabrResume,
+  segmentStartsMs,
+} from "@/utils/SabrResume";
+import {prepareSabrVp9Media, type SabrVp9Selection} from "@/utils/TvSabrVp9";
+import {
+  absolutizeHlsMaster,
+  fitsVideoQuality,
+  hlsMasterDataUri,
+  isHdrVideoFormat,
+} from "@/utils/VideoQuality";
 import {Sabr, YT} from "@/utils/Youtube";
 import {pickSabrAudioFormats} from "@/utils/sabrAudioTracks";
 import {parseSabrSegmentPath} from "@/utils/sabrSegmentPath";
@@ -43,7 +54,18 @@ const MAX_CONSECUTIVE_FAILURES = 3;
 
 const activeSabrStreams = new Set<symbol>();
 
+type SabrVideoInfo = Pick<
+  YT.VideoInfo,
+  "streaming_data" | "player_config" | "toHLS"
+>;
+
 export interface SabrPlaybackOptions {
+  /** Limit startup of a last-resort TV stream to one audio track. */
+  primaryAudioOnly?: boolean;
+  /** Optional upper ladder step, independent from the AVC stream. */
+  vp9?: SabrVp9Selection;
+  resumeSeconds?: number;
+  onFailure?: (error: unknown) => void;
   signal?: AbortSignal;
   /**
    * Allow AV1.
@@ -85,8 +107,18 @@ function randomToken(): string {
  * mp4 is mandatory (AVPlayer plays no WebM), and the codec order matches the
  * app's own manifest: avc1 first, av01 only when allowed.
  */
-function pickFormats(info: YT.VideoInfo, options: SabrPlaybackOptions) {
-  const adaptive = info.streaming_data?.adaptive_formats ?? [];
+function pickFormats(info: SabrVideoInfo, options: SabrPlaybackOptions) {
+  const formats = info.streaming_data?.adaptive_formats ?? [];
+  const adaptive = options.primaryAudioOnly
+    ? formats.filter(
+        format =>
+          !format.drm_families?.length &&
+          (!format.has_audio ||
+            /^audio\/mp4;\s*codecs="mp4a\.40\.(?:2|5|29)"/i.test(
+              format.mime_type,
+            )),
+      )
+    : formats;
   const families = options.allowAv1 ? ["avc1", "av01"] : ["avc1"];
 
   const family = (format: any) =>
@@ -111,7 +143,8 @@ function pickFormats(info: YT.VideoInfo, options: SabrPlaybackOptions) {
   const primary = families.find(candidate =>
     videos.some(format => family(format) === candidate),
   );
-  const video = videos.find(format => family(format) === primary);
+  const video =
+    options.vp9?.format ?? videos.find(format => family(format) === primary);
 
   return {video, audios: pickSabrAudioFormats(adaptive)};
 }
@@ -132,7 +165,7 @@ function toFormatId(format: any) {
  * clients the SABR endpoint does not serve.
  */
 export async function startSabrPlayback(
-  info: YT.VideoInfo,
+  info: SabrVideoInfo,
   options: {
     videoId: string;
     client: string;
@@ -152,6 +185,8 @@ export async function startSabrPlayback(
   } & SabrPlaybackOptions,
 ): Promise<SabrPlaybackSource | undefined> {
   const started = Date.now();
+  const resume = sabrResume(options.resumeSeconds);
+  if (resume && options.vp9) options.vp9.diagnostic.resume = resume;
   const server = MediaServer;
   if (!server || options.signal?.aborted) return undefined;
 
@@ -165,7 +200,9 @@ export async function startSabrPlayback(
   }
 
   const {video, audios} = pickFormats(info, options);
-  const [audio, ...extraAudios] = audios;
+  const [audio, ...extraAudios] = options.primaryAudioOnly
+    ? audios.slice(0, 1)
+    : audios;
 
   if (!video || !audio) {
     LOGGER.debug("SABR: keine passenden mp4-Formate für Bild und Ton");
@@ -230,13 +267,17 @@ export async function startSabrPlayback(
         ustreamer_config: ustreamerConfig,
         client_name: options.client,
         client_version: options.clientVersion,
+        start_time_ms: resume?.initialMs,
         video_format_id: toFormatId(video),
         audio_format_id: toFormatId(audio),
         video_id: options.videoId,
         po_token: poToken,
         fetch: streamFetch,
       });
-      const segmentSource = new Sabr.SabrSegmentSource(stream);
+      const segmentSource = new Sabr.SabrSegmentSource(
+        stream,
+        options.vp9 ? {window: 3} : undefined,
+      );
       // Tracked outside so the error path below can close it.
       source = segmentSource;
       return {stream, segmentSource, formats: await segmentSource.open()};
@@ -263,6 +304,12 @@ export async function startSabrPlayback(
     }
 
     const {formats, segmentSource} = opened;
+    if (resume) resume.openMs = Math.max(0, Date.now() - started);
+    if (
+      options.primaryAudioOnly &&
+      opened.stream.protection_status === "required"
+    )
+      throw new Error("TV SABR authorization required");
 
     if (opened.stream.protection_status !== "ok") {
       LOGGER.info(
@@ -271,6 +318,16 @@ export async function startSabrPlayback(
       );
     }
     const index = await Sabr.buildSabrHlsIndex(segmentSource);
+    checkAbort();
+    const vp9Media = options.vp9
+      ? await prepareSabrVp9Media(
+          options.vp9,
+          audio,
+          segmentSource,
+          index,
+          options.signal,
+        )
+      : undefined;
     checkAbort();
     const sourceByKey = new Map<string, SegmentSource>(
       Object.keys(index).map(key => [key, segmentSource]),
@@ -287,6 +344,7 @@ export async function startSabrPlayback(
             client_name: options.client,
             client_version: options.clientVersion,
             audio_format_id: toFormatId(extra),
+            start_time_ms: resume?.initialMs,
             enabled_track_types: Sabr.EnabledTrackTypes.AUDIO_ONLY,
             video_id: options.videoId,
             po_token: poToken,
@@ -333,12 +391,15 @@ export async function startSabrPlayback(
     registrationRoot = root;
     const base = `http://127.0.0.1:${port}${root}`;
 
-    const manifest = await info.toHLS({
-      manifest_options: {
-        mode: "segments",
-        sabr: {base_url: `${base}/${SEGMENT_SEGMENT}`, index},
-      },
-    });
+    const vp9Manifest = vp9Media?.manifest(base);
+    const manifest =
+      vp9Manifest ??
+      (await info.toHLS({
+        manifest_options: {
+          mode: "segments",
+          sabr: {base_url: `${base}/${SEGMENT_SEGMENT}`, index},
+        },
+      }));
 
     checkAbort();
 
@@ -361,7 +422,27 @@ export async function startSabrPlayback(
 
     const segmentRoot = `${root}/${SEGMENT_SEGMENT}/`;
     const sourceFor = (formatKey: string) =>
-      sourceByKey.get(formatKey) ?? segmentSource;
+      vp9Media ?? sourceByKey.get(formatKey) ?? segmentSource;
+    const readers = new Map<
+      SegmentSource,
+      ReturnType<typeof createResumeReader>
+    >();
+    const schedules = new Map<string, number[]>();
+    if (resume && !vp9Media) {
+      for (const [key, owner] of sourceByKey) {
+        if (!readers.has(owner))
+          readers.set(owner, createResumeReader(owner, resume.initialMs));
+        schedules.set(key, segmentStartsMs(index[key].durations));
+      }
+    }
+    const readSegment = (key: string, sequence: number) => {
+      const owner = sourceByKey.get(key);
+      const read = owner && readers.get(owner);
+      const start = schedules.get(key)?.[sequence - 1];
+      return read && start !== undefined
+        ? read(key, sequence, start)
+        : sourceFor(key).getSegment(key, sequence);
+    };
     /**
      * Consecutive failures.
      *
@@ -397,7 +478,7 @@ export async function startSabrPlayback(
               return;
             }
 
-            const data = await sourceFor(request.formatKey).getSegment(
+            const data = await readSegment(
               request.formatKey,
               request.sequenceNumber,
             );
@@ -440,12 +521,19 @@ export async function startSabrPlayback(
     );
 
     return {
-      masterUri: `${base}/master.m3u8`,
+      masterUri:
+        vp9Manifest?.masterUri ??
+        (resume
+          ? hlsMasterDataUri(
+              absolutizeHlsMaster(manifest.master, `${base}/master.m3u8`),
+            )
+          : `${base}/master.m3u8`),
       videoItag: video.itag,
       audioItag: audio.itag,
       stop: cleanup,
     };
   } catch (error: any) {
+    options.onFailure?.(error);
     LOGGER.warn(`SABR nicht möglich: ${error?.message ?? error}`);
     await cleanup().catch(() => {});
     return undefined;

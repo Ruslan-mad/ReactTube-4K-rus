@@ -8,13 +8,17 @@ export interface NavigationStateSnapshot {
   routes: readonly NavigationRouteSnapshot[];
 }
 
-/** True while the video information panel is the modal directly above video. */
+/** Only the panel and its replies may cover the player without pausing it. */
 export function isVideoInfoPanelOverRoute(
   state: NavigationStateSnapshot,
   videoRouteKey?: string,
 ): boolean {
-  const panel = state.routes[state.index];
-  const video = state.routes[state.index - 1];
+  const panelIndex =
+    state.routes[state.index]?.name === "VideoCommentReplies"
+      ? state.index - 1
+      : state.index;
+  const panel = state.routes[panelIndex];
+  const video = state.routes[panelIndex - 1];
   return (
     panel?.name === "VideoPlayerInfo" &&
     video?.name === "VideoScreen" &&

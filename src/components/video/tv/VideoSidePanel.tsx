@@ -9,6 +9,7 @@ import {
   CommentList,
   VideoDescriptionPanel,
   VideoQueuePanel,
+  type OpenCommentReplies,
   type VideoDetailViewModel,
 } from "@/ui/patterns";
 import {useAppTheme} from "@/ui/theme";
@@ -24,6 +25,7 @@ interface VideoSidePanelProps {
   tab: VideoSidePanelTab;
   onTabChange: (tab: VideoSidePanelTab) => void;
   onClose: () => void;
+  onOpenReplies: OpenCommentReplies;
 }
 
 /**
@@ -45,10 +47,10 @@ export function VideoSidePanel({
   tab,
   onTabChange,
   onClose,
+  onOpenReplies,
 }: VideoSidePanelProps) {
   const {theme} = useAppTheme();
   const {t} = useTranslation();
-  const overscan = useTVOverscanInsets();
 
   const tabs = useMemo(() => {
     const entries: {id: VideoSidePanelTab; label: string}[] = [
@@ -68,20 +70,7 @@ export function VideoSidePanel({
   }
 
   return (
-    <TVFocusGuideView
-      style={[
-        styles.panel,
-        {
-          backgroundColor: theme.colors.surface,
-          padding: theme.spacing.lg,
-          // The panel sits at the trailing screen edge, so its own padding is
-          // not enough: the close button would land inside the crop.
-          paddingTop: theme.spacing.lg + overscan.top,
-          paddingBottom: theme.spacing.lg + overscan.bottom,
-          paddingEnd: theme.spacing.lg + overscan.right,
-          gap: theme.spacing.md,
-        },
-      ]}>
+    <VideoPanelSurface>
       {/*
        * The close button sits at the right edge, the tabs at the left, and
        * tvOS moves focus geometrically: Up from a tab looks at the empty
@@ -125,13 +114,36 @@ export function VideoSidePanel({
             loading={comments.loading}
             loadingMore={comments.loadingMore}
             onEndReached={comments.fetchMore}
-            onClosePanel={onClose}
+            onOpenReplies={onOpenReplies}
             onRetry={comments.retry}
           />
         ) : model.queue ? (
           <VideoQueuePanel entries={queueEntries} queue={model.queue} />
         ) : null}
       </View>
+    </VideoPanelSurface>
+  );
+}
+
+export function VideoPanelSurface({children}: React.PropsWithChildren) {
+  const {theme} = useAppTheme();
+  const overscan = useTVOverscanInsets();
+  return (
+    <TVFocusGuideView
+      style={[
+        styles.panel,
+        {
+          backgroundColor: theme.colors.surface,
+          padding: theme.spacing.lg,
+          // The panel sits at the trailing screen edge, so its own padding is
+          // not enough: the close button would land inside the crop.
+          paddingTop: theme.spacing.lg + overscan.top,
+          paddingBottom: theme.spacing.lg + overscan.bottom,
+          paddingEnd: theme.spacing.lg + overscan.right,
+          gap: theme.spacing.md,
+        },
+      ]}>
+      {children}
     </TVFocusGuideView>
   );
 }

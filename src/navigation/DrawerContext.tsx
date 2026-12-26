@@ -3,6 +3,7 @@ import React, {createContext, useContext} from "react";
 interface ContextState {
   onScreenFocused?: () => void;
   setHideDrawer?: (hide: boolean) => void;
+  shouldDeferSearchFocus?: boolean;
 }
 
 const defState: ContextState = {
@@ -15,16 +16,18 @@ interface Props {
   children: React.ReactNode;
   onScreenFocused?: () => void;
   setHideDrawer?: (hide: boolean) => void;
+  shouldDeferSearchFocus?: boolean;
 }
 
 export default function DrawerContextProvider({
   children,
   onScreenFocused,
   setHideDrawer,
+  shouldDeferSearchFocus,
 }: Props) {
   return (
     <context.Provider
-      value={{onScreenFocused, setHideDrawer}}
+      value={{onScreenFocused, setHideDrawer, shouldDeferSearchFocus}}
       children={children}
     />
   );

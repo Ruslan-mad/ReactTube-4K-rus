@@ -10,6 +10,7 @@ import {
   createSignedInRetryGate,
   needsSignedInPlayback,
   sanitizePlaybackAttemptCodes,
+  sanitizePlaybackAttemptFailures,
   shouldTrySignedInPlayback,
 } from "../src/utils/signedInPlayback.ts";
 
@@ -239,6 +240,20 @@ test("the signed-in fallback asks TV_DOWNGRADED only", () => {
   assert.deepEqual(PLAYBACK_CLIENTS_SIGNED_IN, ["TV_DOWNGRADED"]);
 });
 
+test("attempt failure diagnostics keep categories and HTTP status, not messages", () => {
+  const diagnostics = sanitizePlaybackAttemptFailures([
+    {error: "HTTP 403 for https://googlevideo.example/private-token"},
+    {error: "request timed out for https://secret.example/video"},
+    {error: "socket hang up"},
+  ]);
+  assert.deepEqual(diagnostics, [
+    {code: "ERROR", category: "http", httpStatus: 403},
+    {code: "ERROR", category: "timeout"},
+    {code: "ERROR", category: "network"},
+  ]);
+  assert.equal(JSON.stringify(diagnostics).includes("https://"), false);
+});
+
 test("an exhausted source chain retries signed-in only for opt-in callers", () => {
   const mixed = [
     {status: "LOGIN_REQUIRED", reason: "Sign-in required"},
@@ -278,4 +293,36 @@ test("an automatic effect gets one signed-in retry while a new effect gets a new
   assert.equal(automaticRun(), false);
   const manualRetry = createSignedInRetryGate();
   assert.equal(manualRetry(), true);
+});
+
+test("playback reasons stay in a diagnostic enum and do not change access decisions", () => {
+  const reasons = [
+    "Войдите в аккаунт, чтобы подтвердить, что вы не робот.",
+    "Sign in to confirm you’re not a bot",
+    "Войдите, чтобы подтвердить свой возраст",
+    "Это видео с ограниченным доступом",
+    "Это видео доступно только спонсорам канала.",
+    "This video is private",
+    "Other reason https://example.com/secret",
+  ];
+  const diagnostics = sanitizePlaybackAttemptFailures(
+    reasons.map(reason => ({status: "LOGIN_REQUIRED", reason})),
+  );
+  assert.deepEqual(
+    diagnostics.map(entry => entry.reasonKind),
+    [
+      "bot_check",
+      "bot_check",
+      "age",
+      "private",
+      "membership",
+      "private",
+      "other",
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(diagnostics), /secret|https:|робот/);
+  assert.equal(
+    needsSignedInPlayback([{status: "LOGIN_REQUIRED", reason: reasons[0]}]),
+    false,
+  );
 });

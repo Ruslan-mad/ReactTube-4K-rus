@@ -3,6 +3,8 @@ import {Platform} from "react-native";
 // @ts-ignore
 import {InnerTubeClient} from "youtubei.js/dist/src/types";
 
+import MediaServer from "../../modules/media-server";
+
 import {useAppData} from "@/context/AppDataContext";
 import {useNetworkStatus} from "@/context/NetworkContext";
 import {useYoutubeContext, useYoutubeTVContext} from "@/context/YoutubeContext";
@@ -38,8 +40,14 @@ import {
   releaseGeneratedHls,
   type GeneratedHlsOptions,
 } from "@/utils/GeneratedHls";
+import {
+  collectGeneratedHlsIndexes,
+  createIndexRequestGate,
+} from "@/utils/GeneratedHlsFallback";
 import Logger from "@/utils/Logger";
+import {PlaybackAttemptController} from "@/utils/PlaybackAttempt";
 import {getPlaybackCapabilities} from "@/utils/PlaybackCapabilities";
+import {withPlaybackDeadline} from "@/utils/PlaybackDeadline";
 import {describeStreamingData} from "@/utils/PlaybackDiagnostics";
 import {
   buildPlaybackLadder,
@@ -47,9 +55,16 @@ import {
   type PlaybackStep,
 } from "@/utils/PlaybackLadder";
 import {
+  matchingTvHls,
+  mergeLatePlaybackMetadata,
+  summarizeTvInfo,
+} from "@/utils/PlaybackMetadata";
+import {
   clampPlaybackResumePosition,
+  hlsResumeUri,
   playbackStartAfterReload,
   playbackStartAt,
+  requestedPlaybackStart,
   updatePlaybackProgress,
   type PlaybackStart,
 } from "@/utils/PlaybackPosition";
@@ -66,35 +81,51 @@ import {
   decipherProgressiveUrl,
 } from "@/utils/ProgressiveSource";
 import {startSabrPlayback, type SabrPlaybackSource} from "@/utils/SabrPlayback";
-import MediaServer from "../../modules/media-server";
 import {getSubtitleChoices, getSubtitleTrackList} from "@/utils/Subtitles";
 import {
+  prepareTvHighQualityHlsPlan,
+  shouldPrepareGeneratedAvcFallback,
+  shouldShowTvUhdFallback,
+  shouldUseAdaptiveTvSdrStartup,
+} from "@/utils/TvHighQualityPlayback";
+import {summarizeHighAdaptiveFormats} from "@/utils/TvPlaybackDiagnostics";
+import {
+  prepareTvPlaybackFallback,
+  type TvFallbackDiagnostic,
+} from "@/utils/TvPlaybackFallback";
+import {selectSabrVp9, type SabrVp9Diagnostic} from "@/utils/TvSabrVp9";
+import {
+  tvShortsHlsFormats,
+  type TvShortsStartup,
+} from "@/utils/TvShortsPlayback";
+import {
   availableQualityTiers,
+  fixedVideoHeight,
   fixedVideoHeightForOverride,
   pinRemoteHlsMaster,
-  selectRemoteYoutubeHlsVp9,
   shouldExcludeHdrHlsForTvSurface,
-  streamQualityTier,
   type VideoQuality,
 } from "@/utils/VideoQuality";
-import {
-  writeVp9HlsStatus,
-  type AdaptiveFormatDiagnostic,
-} from "@/utils/Vp9HlsStatus";
 import {pickVlcFormats} from "@/utils/VlcPlayback";
-import {Innertube, Misc, YT, YTTV, YTNodes} from "@/utils/Youtube";
+import {writeVp9HlsStatus} from "@/utils/Vp9HlsStatus";
+import {Constants, Innertube, Misc, YT, YTTV, YTNodes} from "@/utils/Youtube";
 import {
   clientNeedsPoToken,
   getContentPoToken,
   poTokenMinter,
 } from "@/utils/potoken/PoTokenProvider";
-import {createSignedInRetryGate} from "@/utils/signedInPlayback";
+import {
+  createSignedInRetryGate,
+  sanitizePlaybackAttemptFailures,
+} from "@/utils/signedInPlayback";
 import {
   createWatchHistoryReporter,
   createWatchProgressTracker,
 } from "@/utils/watchHistory";
 
 const LOGGER = Logger.extend("VIDEO");
+const VIDEO_SOURCE_TIMEOUT_MS = 30_000;
+const YOUTUBE_CLIENT_WAIT_MS = 20_000;
 let vp9DecoderAvailable: boolean | undefined;
 
 function prepareVp9Decoder() {
@@ -105,68 +136,6 @@ function prepareVp9Decoder() {
     vp9DecoderAvailable = false;
   }
   return vp9DecoderAvailable;
-}
-
-function summarizeHighAdaptiveFormats(
-  formats: readonly Misc.Format[] | undefined,
-): AdaptiveFormatDiagnostic[] {
-  return (formats ?? [])
-    .filter(
-      format =>
-        format.has_video &&
-        streamQualityTier(format.width, format.height) >= 1440,
-    )
-    .map(format => {
-      const codecList = /codecs="([^"]+)"/i.exec(format.mime_type)?.[1] ?? "";
-      const codec = codecList
-        .split(",")
-        .map(value => value.trim().toLowerCase())
-        .find(value => /^(?:vp09|vp9|av01|avc1|hev1|hvc1)/.test(value));
-      const mime = format.mime_type.split(";")[0].trim().toLowerCase();
-      const rawColorTransfer = String(
-        format.color_info?.transfer_characteristics ?? "",
-      ).toUpperCase();
-      const colorCode = (value?: string | number) =>
-        value === undefined ? undefined : String(value).slice(0, 24);
-      const colorPrimaries = colorCode(format.color_info?.primaries);
-      const colorTransfer = colorCode(
-        format.color_info?.transfer_characteristics,
-      );
-      const colorMatrix = colorCode(format.color_info?.matrix_coefficients);
-      return {
-        itag: Number.isFinite(format.itag) ? format.itag : 0,
-        codec: codec?.slice(0, 64),
-        width: Number.isFinite(format.width) ? format.width : undefined,
-        height: Number.isFinite(format.height) ? format.height : undefined,
-        fps: Number.isFinite(format.fps) ? format.fps : undefined,
-        container: mime.includes("webm")
-          ? ("webm" as const)
-          : mime.includes("mp4")
-            ? ("mp4" as const)
-            : ("other" as const),
-        hasUrl: !!format.url,
-        hasCipher: !!(format.signature_cipher || format.cipher),
-        hasIndexRange: !!format.index_range,
-        hasInitRange: !!format.init_range,
-        colorPrimaries,
-        colorTransfer,
-        colorMatrix,
-        hdr:
-          /^(?:16|18|SMPTEST2084|SMPTE_ST_2084|ARIB_STD_B67|PQ|HLG)/.test(
-            rawColorTransfer,
-          ) ||
-          /^(?:vp09\.02|vp9\.2)(?:\.|$)|^(?:av01\..*\.10|hev1\..*\.10|hvc1\..*\.10)(?:\.|$)/i.test(
-            codec ?? "",
-          ),
-      };
-    })
-    .sort(
-      (a, b) =>
-        (b.height ?? 0) - (a.height ?? 0) ||
-        (b.fps ?? 0) - (a.fps ?? 0) ||
-        a.itag - b.itag,
-    )
-    .slice(0, 8);
 }
 
 /**
@@ -217,6 +186,7 @@ async function startSabrIfPossible(
   mode: PlaybackMode,
   options: {
     youtube: Innertube;
+    resumeSeconds?: number;
     allowAv1?: boolean;
     excludeHdrVariants?: boolean;
     fixedQuality?: number;
@@ -235,6 +205,7 @@ async function startSabrIfPossible(
   return startSabrPlayback(streaming.info, {
     videoId,
     client: streaming.client,
+    resumeSeconds: options.resumeSeconds,
     clientVersion: options.youtube.session.context.client.clientVersion,
     allowAv1: options.allowAv1,
     excludeHdrVariants: options.excludeHdrVariants,
@@ -463,9 +434,23 @@ export default function useVideoDetails(
     client === "TV" &&
     Platform.OS === "ios" &&
     Platform.isTV;
+  const configuredQuality = fixedVideoHeightForOverride(
+    appSettings,
+    qualityOverride,
+  );
+  const savedQuality = fixedVideoHeight(appSettings);
+  const adaptiveSdrStartup = shouldUseAdaptiveTvSdrStartup({
+    systemPlayer:
+      tvSystemPlayerRequested && !tvShorts && !appSettings.vlcEnabled,
+    qualityOverride,
+    savedQuality,
+    configuredQuality,
+  });
   const fixedQuality = tvShorts
     ? 1080
-    : fixedVideoHeightForOverride(appSettings, qualityOverride);
+    : adaptiveSdrStartup
+      ? savedQuality
+      : configuredQuality;
   const [autoState, setAutoState] = useState<AutomaticVideoState>();
   const autoRunRef = useRef(0);
   const vlcEnabled = !tvShorts && !!appSettings.vlcEnabled;
@@ -476,6 +461,7 @@ export default function useVideoDetails(
     !vlcEnabled &&
     (fixedQuality ?? 0) >= 1440;
   const tvSystemPlayer = tvSystemPlayerRequested;
+  const manualUhd = tvHighQuality && qualityOverride === 2160;
   const vp9Ready = tvHighQuality ? prepareVp9Decoder() : false;
   const allowHdrVp9 = options?.allowHdrVp9 === true;
   const excludeHdrVariants = shouldExcludeHdrHlsForTvSurface({
@@ -550,11 +536,7 @@ export default function useVideoDetails(
   const startTimeRef = useRef(startTime);
   const resumeTargetRef = useRef<number | undefined>(undefined);
   const setStartTime = useCallback(
-    (
-      next:
-        | PlaybackStart
-        | ((previous: PlaybackStart) => PlaybackStart),
-    ) => {
+    (next: PlaybackStart | ((previous: PlaybackStart) => PlaybackStart)) => {
       const value =
         typeof next === "function" ? next(startTimeRef.current) : next;
       startTimeRef.current = value;
@@ -578,6 +560,37 @@ export default function useVideoDetails(
     let active = true;
     const sourceAbortController = new AbortController();
     const sourceResolutionStartedAt = Date.now();
+    let generatedHlsFailure: ReturnType<
+      typeof sanitizePlaybackAttemptFailures
+    >[number];
+    let generatedHlsIndexes:
+      | ReturnType<typeof collectGeneratedHlsIndexes>
+      | undefined;
+    const indexGate = createIndexRequestGate();
+    let tvFallback: TvFallbackDiagnostic | undefined;
+    let sabrVp9: SabrVp9Diagnostic | undefined;
+    let vp9Source: SabrPlaybackSource | undefined;
+    const generateTvAvc = (streaming: StreamingSource) => {
+      if (!streaming.canGenerateHls) return undefined;
+      generatedHlsIndexes = collectGeneratedHlsIndexes();
+      return generateIfPossible(streaming, "generated", {
+        allowAv1: false,
+        fixedQuality: 1080,
+        maxQualityTier: 1080,
+        excludeHdrVariants: true,
+        subtitles: nativeSubtitleOptions(streaming),
+        recoverAvcAac: {
+          signal: sourceAbortController.signal,
+          on_index: generatedHlsIndexes.record,
+          claim_index: indexGate.claim,
+        },
+        onFailure: generationError => {
+          generatedHlsFailure = sanitizePlaybackAttemptFailures([
+            {error: String(generationError)},
+          ])[0];
+        },
+      });
+    };
     // Shared only by this effect run: AutomaticPlayback can try several
     // modes, but a manual retry or quality change gets one fresh account try.
     const claimSignedInRetry = createSignedInRetryGate();
@@ -592,6 +605,7 @@ export default function useVideoDetails(
     const sameVideo = startVideoRef.current === videoId;
     startVideoRef.current = videoId;
     if (!sameVideo) {
+      setManualRetryPending(false);
       positionRef.current = undefined;
       setVideoInfo(undefined);
       setWatchNextFeed(undefined);
@@ -600,10 +614,15 @@ export default function useVideoDetails(
     setLoading(true);
     setError(undefined);
     setPlaybackNoticeKey(undefined);
-    const startTimeSeconds =
+    setLadderExhausted(false);
+    const endpointSeconds =
       typeof videoId !== "string"
-        ? ((videoId.payload.startTimeSeconds as number) ?? passedStartSeconds)
-        : passedStartSeconds;
+        ? videoId.payload.startTimeSeconds
+        : undefined;
+    const startTimeSeconds =
+      tvSystemPlayer && !tvShorts
+        ? requestedPlaybackStart(endpointSeconds, passedStartSeconds)
+        : ((endpointSeconds as number | undefined) ?? passedStartSeconds);
     setStartTime(previous => ({
       seconds: playbackStartAfterReload({
         sameVideo,
@@ -616,14 +635,37 @@ export default function useVideoDetails(
         (positionRef.current !== undefined || previous.fromPlayback),
     }));
 
+    const resumeFor = (streaming: StreamingSource) => {
+      const basic = streaming.info.basic_info;
+      if (
+        !tvSystemPlayer ||
+        tvShorts ||
+        basic.is_live ||
+        basic.is_post_live_dvr
+      )
+        return undefined;
+      const start = startTimeRef.current;
+      return clampPlaybackResumePosition(
+        positionRef.current ?? start.seconds,
+        basic.duration,
+        positionRef.current !== undefined || start.fromPlayback,
+      );
+    };
+
     if (!youtube) {
+      const timer = setTimeout(() => {
+        if (!active) return;
+        setError(new Error("YouTube client initialization timed out"));
+        setLoading(false);
+      }, YOUTUBE_CLIENT_WAIT_MS);
       return () => {
         active = false;
+        clearTimeout(timer);
       };
     }
 
     const publish = (parsed: YTVideoInfo, publishFeed = true) => {
-      if (!active) return;
+      if (!active || sourceAbortController.signal.aborted) return;
       setVideoInfo(previous => ({
         ...parsed,
         endscreen:
@@ -645,8 +687,30 @@ export default function useVideoDetails(
       }
     };
 
+    let resolvedStreaming: StreamingSource | undefined;
+    let resolvedTvInfo: YTTV.VideoInfo | undefined;
+    let preparedDetails: YTVideoInfo | undefined;
     const tvMetadata =
       client === "TV" ? tvYoutube?.tv?.getInfo(videoId) : undefined;
+    !automatic &&
+      tvMetadata
+        ?.then(info => {
+          if (!active || sourceAbortController.signal.aborted || !info) return;
+          resolvedTvInfo = info;
+          videoTVRef.current = info;
+          const currentStreaming = resolvedStreaming;
+          if (preparedDetails && currentStreaming) {
+            publish(
+              mergeLatePlaybackMetadata(
+                preparedDetails,
+                videoDetailsFromSource(currentStreaming, info) as YTVideoInfo,
+              ) as YTVideoInfo,
+            );
+          }
+        })
+        .catch(reason => {
+          if (active) LOGGER.warn(`TV metadata unavailable: ${String(reason)}`);
+        });
 
     if (automatic) {
       const runId = ++autoRunRef.current;
@@ -691,7 +755,7 @@ export default function useVideoDetails(
                 signedInYoutube: tvYoutube,
                 throwOnAccessDenied: true,
                 useSignedInOnSourceFailure: client === "TV",
-              preferSignedIn: tvShorts && !!tvYoutube?.session.logged_in,
+                preferSignedIn: tvShorts && !!tvYoutube?.session.logged_in,
                 diagnosticTier: fixedQuality,
                 diagnosticEnabled:
                   client === "TV" && Platform.OS === "ios" && Platform.isTV,
@@ -716,6 +780,7 @@ export default function useVideoDetails(
             sabr: (streaming, signal) =>
               startSabrIfPossible(streaming, "sabr", {
                 youtube,
+                resumeSeconds: resumeFor(streaming),
                 allowAv1: false,
                 excludeHdrVariants,
                 fixedQuality,
@@ -778,14 +843,18 @@ export default function useVideoDetails(
         });
       return () => {
         active = false;
+        sourceAbortController.abort();
         session?.dispose();
       };
     }
 
-    Promise.all([
-      tvMetadata,
+    withPlaybackDeadline(
       resolveStreamingSource(youtube, videoId, {
         mode: streamMode,
+        // High-quality tvOS playback has a separate TV metadata request. Do
+        // not let a failing /next request discard a usable /player response.
+        playerOnly: tvHighQuality,
+        retryHlsOnly: tvHighQuality,
         signedInYoutube: tvYoutube,
         signal: sourceAbortController.signal,
         useSignedInOnSourceFailure: client === "TV",
@@ -794,14 +863,20 @@ export default function useVideoDetails(
         diagnosticEnabled:
           client === "TV" && Platform.OS === "ios" && Platform.isTV,
         onSignedInFallbackStart: claimSignedInRetry,
-      }),
-    ])
-      .then(async ([tvInfo, streaming]) => {
-        if (!active) return;
-        if (!streaming || (client === "TV" && !tvInfo)) {
-          throw new Error("No video source available");
-        }
-        if (tvInfo) videoTVRef.current = tvInfo;
+      }).then(async streaming => {
+        if (!active || sourceAbortController.signal.aborted) return;
+        if (!streaming) throw new Error("No video source available");
+        resolvedStreaming = streaming;
+        const tvShortsStartup: TvShortsStartup | undefined = tvShorts
+          ? {
+              timestampMs: Date.now(),
+              sourceMs: Math.max(0, Date.now() - sourceResolutionStartedAt),
+              hlsMs: 0,
+              videoIndexes: 0,
+              audioIndexes: 0,
+            }
+          : undefined;
+        const tvInfo = resolvedTvInfo;
         if (client === "TV" && Platform.OS === "ios" && Platform.isTV) {
           writeVp9HlsStatus({
             code: "tv_metadata_ready",
@@ -813,6 +888,13 @@ export default function useVideoDetails(
         if (client !== "TV") videoRef.current = streaming.info;
         LOGGER.info(describeStreamingData(streaming.info, streaming.client));
         const parsed = videoDetailsFromSource(streaming, tvInfo);
+        const initialResumeSeconds = resumeFor(streaming);
+        if (tvHighQuality && !parsed.hls_manifest_url) {
+          parsed.hls_manifest_url = matchingTvHls(
+            tvInfo,
+            streaming.info.basic_info.id,
+          );
+        }
         if (excludeHdrVariants) {
           const safeProgressiveFormat = chooseProgressiveFormat(
             streaming.info,
@@ -835,118 +917,104 @@ export default function useVideoDetails(
             youtube,
             fixedQuality,
           );
-        } else if (tvHighQuality && !streaming.authenticated) {
-          let vp9Uri: string | undefined;
-          let vp9Codecs: string | undefined;
-          let vp9HdrUri: string | undefined;
-          let vp9HdrCodecs: string | undefined;
-          let vp9HdrVideoRange: "PQ" | "HLG" | undefined;
-          let vp9HdrRetryUri: string | undefined;
-          let vp9HdrRetryCodecs: string | undefined;
-          let safeHlsUri: string | undefined;
-          let safeHlsCodecs: string | undefined;
-          if (vp9Ready && parsed.hls_manifest_url) {
-            const selection = await selectRemoteYoutubeHlsVp9(
-              parsed.hls_manifest_url,
-              fixedQuality!,
-              sourceAbortController.signal,
-              {allowHdr: allowHdrVp9},
-            );
-            vp9Uri = selection.vp9?.uri;
-            vp9Codecs = selection.vp9?.codecs?.join(",");
-            vp9HdrUri = selection.hdr?.uri;
-            vp9HdrCodecs = selection.hdr?.codecs?.join(",");
-            vp9HdrVideoRange = selection.hdr?.videoRange as
-              | "PQ"
-              | "HLG"
-              | undefined;
-            vp9HdrRetryUri = selection.hdrRetry?.uri;
-            vp9HdrRetryCodecs = selection.hdrRetry?.codecs?.join(",");
-            safeHlsUri = selection.avc1080?.uri;
-            safeHlsCodecs = selection.avc1080?.codecs?.join(",");
-            const preferred = selection.hdr ?? selection.vp9;
-            writeVp9HlsStatus({
-              code:
-                selection.status === "selected"
-                  ? "vp9_variant_selected"
-                  : selection.status === "http_error"
-                    ? "hls_http_error"
-                    : selection.status === "invalid_manifest"
-                      ? "hls_invalid_manifest"
-                      : "vp9_variant_not_found",
-              requestedTier: fixedQuality,
-              selectedTier: preferred?.tier,
-              width: preferred?.width,
-              height: preferred?.height,
-              codec: preferred?.codecs?.join(","),
-              videoRange:
-                preferred?.videoRange === "PQ" ||
-                preferred?.videoRange === "HLG"
-                  ? preferred.videoRange
-                  : "SDR",
-              hdr: !!selection.hdr,
-              variantCount: preferred?.variants,
-              httpStatus: selection.httpStatus,
-            });
-          } else {
-            writeVp9HlsStatus({
-              code: vp9Ready ? "vp9_variant_not_found" : "decoder_unavailable",
-              requestedTier: fixedQuality,
-            });
-            if (parsed.hls_manifest_url) {
-              try {
-                const fallback = await pinRemoteHlsMaster(
-                  parsed.hls_manifest_url,
-                  1080,
-                  sourceAbortController.signal,
-                  {codec: "avc1"},
-                );
-                safeHlsUri = fallback?.uri;
-                safeHlsCodecs = fallback?.codecs?.join(",");
-              } catch {
-                safeHlsUri = undefined;
-              }
-            }
-          }
-          parsed.vp9_hls_url = vp9Uri;
-          parsed.vp9_hls_codecs = vp9Codecs;
-          parsed.vp9_hls_video_range = vp9Uri ? "SDR" : undefined;
-          parsed.vp9_hdr_hls_url = vp9HdrUri;
-          parsed.vp9_hdr_hls_codecs = vp9HdrCodecs;
-          parsed.vp9_hdr_hls_video_range = vp9HdrVideoRange;
-          parsed.vp9_hdr_retry_hls_url = vp9HdrRetryUri;
-          parsed.vp9_hdr_retry_hls_codecs = vp9HdrRetryCodecs;
-          parsed.hls_manifest_url = safeHlsUri;
-          parsed.hls_manifest_codecs = safeHlsCodecs;
-          parsed.hls_manifest_video_range = safeHlsUri ? "SDR" : undefined;
+          if (!active || sourceAbortController.signal.aborted) return;
+        } else if (tvHighQuality && parsed.hls_manifest_url) {
+          const plan = await prepareTvHighQualityHlsPlan({
+            manifestUrl: parsed.hls_manifest_url,
+            requestedTier: fixedQuality!,
+            decoderAvailable: vp9Ready,
+            allowHdr: allowHdrVp9,
+            adaptiveSdrStartup,
+            signal: sourceAbortController.signal,
+          });
+          parsed.quality_tiers = Array.from(
+            new Set([...(parsed.quality_tiers ?? []), ...plan.availableTiers]),
+          ).sort((a, b) => b - a);
+          parsed.vp9_hls_url = plan.vp9Uri;
+          parsed.vp9_hls_codecs = plan.vp9Codecs;
+          parsed.vp9_hls_video_range = plan.vp9Uri ? "SDR" : undefined;
+          parsed.vp9_hdr_hls_url = plan.hdrUri;
+          parsed.vp9_hdr_hls_codecs = plan.hdrCodecs;
+          parsed.vp9_hdr_hls_video_range = plan.hdrVideoRange;
+          parsed.vp9_hdr_retry_hls_url = plan.hdrRetryUri;
+          parsed.vp9_hdr_retry_hls_codecs = plan.hdrRetryCodecs;
+          parsed.hls_manifest_url = plan.avcUri;
+          parsed.hls_manifest_codecs = plan.avcCodecs;
+          parsed.hls_manifest_video_range = plan.avcUri ? "SDR" : undefined;
+          writeVp9HlsStatus({
+            ...plan.diagnostics,
+            requestedTier: fixedQuality,
+          });
           // Build a capped AVC fallback only when YouTube HLS did not expose a
           // safe rendition. This path is not on the critical VP9 start path.
-          parsed.generated_hls_url = safeHlsUri
-            ? undefined
-            : await generateIfPossible(streaming, "generated", {
-                allowAv1: false,
-                fixedQuality: 1080,
-                subtitles: nativeSubtitleOptions(streaming),
-              });
+          parsed.generated_hls_url = shouldPrepareGeneratedAvcFallback(plan)
+            ? await generateTvAvc(streaming)
+            : undefined;
+        } else if (tvHighQuality) {
+          parsed.generated_hls_url = await generateTvAvc(streaming);
+          if (!active || sourceAbortController.signal.aborted) return;
+          const safeProgressiveFormat = chooseProgressiveFormat(
+            streaming.info,
+            {excludeHdrVariants: true, maxQualityTier: 1080},
+          );
+          parsed.best_format = safeProgressiveFormat
+            ? {
+                ...parsed.best_format,
+                originalFormat: safeProgressiveFormat,
+                type: "audio+video",
+              }
+            : undefined;
         } else {
-          const forceAvc1080Fallback =
-            tvHighQuality &&
-            streaming.authenticated &&
-            !streaming.hasHlsManifest &&
-            (!allowAv1 || MediaServer?.supportsAv1?.() !== true);
-          const sourceFixedQuality = forceAvc1080Fallback ? 1080 : fixedQuality;
-          const sourceAllowsAv1 = forceAvc1080Fallback ? false : allowAv1;
+          const hlsOptions: GeneratedHlsOptions = {
+            allowAv1,
+            excludeHdrVariants,
+            fixedQuality,
+            maxQualityTier: tvShorts ? 1080 : undefined,
+            subtitles: nativeSubtitleOptions(streaming),
+          };
+          const prepareShort = async (timing: TvShortsStartup) => {
+            if (!streaming.canGenerateHls) return undefined;
+            const startedAt = Date.now();
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            sourceAbortController.signal.addEventListener("abort", abort, {
+              once: true,
+            });
+            try {
+              return await withPlaybackDeadline(
+                generateIfPossible(streaming, playbackMode, {
+                  ...hlsOptions,
+                  allowAv1: false,
+                  shortsFormats: tvShortsHlsFormats(
+                    streaming.info.streaming_data?.adaptive_formats ?? [],
+                  ),
+                  recoverAvcAac: {
+                    signal: controller.signal,
+                    claim_index: indexGate.claim,
+                    on_index: entry => {
+                      if (controller.signal.aborted) return;
+                      if (entry.height !== undefined) timing.videoIndexes++;
+                      else timing.audioIndexes++;
+                    },
+                  },
+                }),
+                7000,
+                abort,
+              );
+            } catch {
+              return undefined;
+            } finally {
+              sourceAbortController.signal.removeEventListener("abort", abort);
+              timing.hlsMs = Math.max(0, Date.now() - startedAt);
+            }
+          };
           const [generated, pinnedHls] = await Promise.all([
-            generateIfPossible(streaming, playbackMode, {
-              allowAv1: sourceAllowsAv1,
-              excludeHdrVariants,
-              fixedQuality: sourceFixedQuality,
-              maxQualityTier: tvShorts ? 1080 : undefined,
-              subtitles: nativeSubtitleOptions(streaming),
-            }),
+            tvShortsStartup
+              ? prepareShort(tvShortsStartup)
+              : generateIfPossible(streaming, playbackMode, hlsOptions),
             pinYoutubeHls(
               parsed.hls_manifest_url,
-              sourceFixedQuality,
+              fixedQuality,
               sourceAbortController.signal,
               excludeHdrVariants,
               tvShorts ? 1080 : undefined,
@@ -956,45 +1024,235 @@ export default function useVideoDetails(
           if (pinnedHls || excludeHdrVariants) {
             parsed.hls_manifest_url = pinnedHls;
           }
-          if (forceAvc1080Fallback && generated) {
-            setPlaybackNoticeKey("video.quality.avc1080Fallback");
-            writeVp9HlsStatus({
-              code: "avc1080_fallback_ready",
-              requestedTier: fixedQuality,
-              selectedTier: 1080,
-              canGenerateHls: true,
-            });
-          }
           if (!active) return;
           const sabr = await startSabrIfPossible(streaming, playbackMode, {
             youtube,
+            resumeSeconds: initialResumeSeconds,
             allowAv1,
             excludeHdrVariants,
             fixedQuality,
+            signal: sourceAbortController.signal,
           });
-          if (!active) {
+          if (!active || sourceAbortController.signal.aborted) {
             await sabr?.stop();
             return;
           }
           parsed.sabr_hls_url = replaceSabrSource(sabr)?.masterUri;
         }
-        if (!active) return;
+        if (!active || sourceAbortController.signal.aborted) return;
+        if (
+          tvHighQuality &&
+          streaming.authenticated &&
+          tvYoutube &&
+          !parsed.generated_hls_url &&
+          !parsed.vp9_hdr_hls_url &&
+          !parsed.vp9_hls_url &&
+          !parsed.hls_manifest_url
+        ) {
+          // A slow /next must not delay successful playback or start another request.
+          const reserveInfo =
+            resolvedTvInfo ??
+            (tvMetadata
+              ? await withPlaybackDeadline(tvMetadata, 750, () => {}).catch(
+                  () => undefined,
+                )
+              : undefined);
+          if (!active || sourceAbortController.signal.aborted) return;
+          const reserve = await prepareTvPlaybackFallback({
+            info: reserveInfo,
+            videoId: streaming.info.basic_info.id,
+            signal: sourceAbortController.signal,
+            gate: indexGate,
+            progressiveFormat: reserveInfo
+              ? chooseProgressiveFormat(reserveInfo, {
+                  excludeHdrVariants: true,
+                  maxQualityTier: 1080,
+                })
+              : undefined,
+            generate: (info, signal, onIndex, onFailure) =>
+              buildGeneratedHls(info, info.basic_info.id!, {
+                allowAv1: false,
+                fixedQuality: 1080,
+                maxQualityTier: 1080,
+                excludeHdrVariants: true,
+                subtitles: nativeSubtitleOptions(streaming),
+                recoverAvcAac: {
+                  signal,
+                  on_index: onIndex,
+                  claim_index: indexGate.claim,
+                },
+                onFailure,
+              }),
+            sabr: (info, signal, onFailure) =>
+              startSabrPlayback(info, {
+                videoId: info.basic_info.id!,
+                client: "TV",
+                clientVersion: Constants.CLIENTS.TV.VERSION,
+                allowAv1: false,
+                fixedQuality: 1080,
+                excludeHdrVariants: true,
+                primaryAudioOnly: true,
+                resumeSeconds: initialResumeSeconds,
+                signal,
+                onFailure,
+                decipherUrl: async url =>
+                  (await info.actions.session.player?.decipher(url)) ?? url,
+              }),
+          });
+          if (!active || sourceAbortController.signal.aborted) {
+            await reserve.sabr?.stop();
+            return;
+          }
+          tvFallback = reserve.diagnostic;
+          parsed.generated_hls_url = reserve.generated;
+          parsed.sabr_hls_url = replaceSabrSource(reserve.sabr)?.masterUri;
+          parsed.tv_progressive_url = reserve.progressive;
+        }
+        // Preserve the working AVC source while trying an independent 4K TV stream.
+        // A successful YouTube UHD manifest always wins without any extra requests.
+        if (
+          tvHighQuality &&
+          vp9Ready &&
+          streaming.authenticated &&
+          tvYoutube &&
+          !parsed.vp9_hls_url &&
+          !parsed.vp9_hdr_hls_url &&
+          !parsed.hls_manifest_url &&
+          (parsed.generated_hls_url ||
+            parsed.sabr_hls_url ||
+            parsed.tv_progressive_url)
+        ) {
+          const info =
+            resolvedTvInfo ??
+            (tvMetadata && !tvFallback
+              ? await withPlaybackDeadline(tvMetadata, 750, () => {}).catch(
+                  () => undefined,
+                )
+              : undefined);
+          if (!active || sourceAbortController.signal.aborted) return;
+          sabrVp9 = {stage: "selection", result: "unavailable"};
+          const budget = Math.min(
+            6500,
+            VIDEO_SOURCE_TIMEOUT_MS -
+              (Date.now() - sourceResolutionStartedAt) -
+              1000,
+          );
+          if (
+            budget > 500 &&
+            info?.basic_info.id &&
+            info.basic_info.id === streaming.info.basic_info.id &&
+            info.playability_status?.status === "OK" &&
+            !info.basic_info.is_live &&
+            !info.basic_info.is_post_live_dvr &&
+            info.streaming_data?.server_abr_streaming_url &&
+            info.player_config?.media_common_config
+              ?.media_ustreamer_request_config?.video_playback_ustreamer_config
+          ) {
+            const selected = selectSabrVp9(
+              info.streaming_data.adaptive_formats ?? [],
+              fixedQuality!,
+              allowHdrVp9,
+              sabrVp9,
+            );
+            if (selected) {
+              const controller = new AbortController();
+              const abort = () => controller.abort();
+              sourceAbortController.signal.addEventListener("abort", abort, {
+                once: true,
+              });
+              sabrVp9.stage = "open";
+              sabrVp9.result = "failed";
+              try {
+                const operation = startSabrPlayback(info, {
+                  videoId: info.basic_info.id,
+                  client: "TV",
+                  clientVersion: Constants.CLIENTS.TV.VERSION,
+                  vp9: selected,
+                  resumeSeconds: initialResumeSeconds,
+                  primaryAudioOnly: true,
+                  signal: controller.signal,
+                  onFailure: preparationError => {
+                    if (!controller.signal.aborted)
+                      selected.diagnostic.failure =
+                        sanitizePlaybackAttemptFailures([
+                          {error: String(preparationError)},
+                        ])[0];
+                  },
+                  decipherUrl: async url =>
+                    (await info.actions.session.player?.decipher(url)) ?? url,
+                }).then(async source => {
+                  if (!controller.signal.aborted) return source;
+                  await source?.stop().catch(() => {});
+                  return undefined;
+                });
+                vp9Source = await withPlaybackDeadline(
+                  operation,
+                  budget,
+                  abort,
+                  "VP9 preparation timeout",
+                );
+              } catch (preparationError) {
+                sabrVp9.result = controller.signal.aborted
+                  ? "timeout"
+                  : "failed";
+                sabrVp9.failure = sanitizePlaybackAttemptFailures([
+                  {error: String(preparationError)},
+                ])[0];
+              } finally {
+                sourceAbortController.signal.removeEventListener(
+                  "abort",
+                  abort,
+                );
+              }
+              if (!active || sourceAbortController.signal.aborted) {
+                await vp9Source?.stop();
+                return;
+              }
+              if (vp9Source) {
+                sabrVp9.result = "ready";
+                sabrVp9.stage = "ready";
+                if (selected.track.videoRange === "SDR") {
+                  parsed.vp9_hls_url = vp9Source.masterUri;
+                  parsed.vp9_hls_codecs = sabrVp9.codec;
+                  parsed.vp9_hls_video_range = "SDR";
+                } else {
+                  parsed.vp9_hdr_hls_url = vp9Source.masterUri;
+                  parsed.vp9_hdr_hls_codecs = sabrVp9.codec;
+                  parsed.vp9_hdr_hls_video_range = selected.track.videoRange;
+                }
+              }
+            }
+          }
+        }
+        if (shouldShowTvUhdFallback(manualUhd, parsed)) {
+          setPlaybackNoticeKey("video.quality.avc1080Fallback");
+        }
         if (client === "TV" && Platform.OS === "ios" && Platform.isTV) {
           writeVp9HlsStatus({
             code: "player_source_ready",
             requestedTier: fixedQuality,
-            prepMs: tvShorts
-              ? Math.max(0, Date.now() - sourceResolutionStartedAt)
-              : undefined,
+            prepMs: Math.max(0, Date.now() - sourceResolutionStartedAt),
+            tvShortsStartup,
+            resumeSeconds: initialResumeSeconds,
             hasHls: !!(
               parsed.vp9_hdr_hls_url ||
               parsed.vp9_hls_url ||
-              parsed.hls_manifest_url
+              parsed.hls_manifest_url ||
+              parsed.sabr_hls_url
             ),
             canGenerateHls: !!parsed.generated_hls_url,
             client: streaming.client,
             decoderAvailable: vp9Ready,
             signedIn: streaming.authenticated === true,
+            attemptCodes: streaming.recoveryAttemptCodes,
+            attemptFailures: streaming.recoveryAttemptFailures,
+            generatedHlsFailure,
+            generatedHlsIndexes: generatedHlsIndexes?.summary,
+            tvFallback,
+            sabrVp9,
+            resolvedTvInfo: tvHighQuality
+              ? summarizeTvInfo(resolvedTvInfo)
+              : undefined,
             codec:
               parsed.vp9_hdr_hls_codecs ??
               parsed.vp9_hls_codecs ??
@@ -1012,31 +1270,49 @@ export default function useVideoDetails(
               (parsed.vp9_hdr_hls_url ? 1 : 0) +
               (parsed.vp9_hls_url ? 1 : 0) +
               (parsed.hls_manifest_url ? 1 : 0) +
-              (parsed.generated_hls_url ? 1 : 0),
+              (parsed.generated_hls_url ? 1 : 0) +
+              (parsed.sabr_hls_url ? 1 : 0) +
+              (parsed.tv_progressive_url ? 1 : 0),
           });
         }
-        publish(parsed);
+        preparedDetails = resolvedTvInfo
+          ? mergeLatePlaybackMetadata(
+              parsed,
+              videoDetailsFromSource(streaming, resolvedTvInfo) as YTVideoInfo,
+            )
+          : parsed;
+        publish(preparedDetails as YTVideoInfo);
+        setManualRetryPending(false);
         setLoading(false);
-      })
-      .catch(reason => {
-        if (active) {
-          LOGGER.warn("Video source resolution failed");
-          setError(reason);
-          setLoading(false);
-        }
-      });
+      }),
+      VIDEO_SOURCE_TIMEOUT_MS,
+      () => sourceAbortController.abort(),
+      "Video playback preparation timed out",
+    ).catch(reason => {
+      if (active) {
+        LOGGER.warn("Video source resolution failed");
+        setError(reason);
+        playbackAttemptRef.current.exhausted = true;
+        setLadderExhausted(true);
+        setManualRetryPending(false);
+        setLoading(false);
+      }
+    });
     return () => {
       active = false;
       sourceAbortController.abort();
+      vp9Source?.stop().catch(() => {});
       replaceSabrSource(undefined);
     };
   }, [
     playbackMode,
     automatic,
     allowHdrVp9,
+    adaptiveSdrStartup,
     vlcEnabled,
     allowAv1,
     fixedQuality,
+    manualUhd,
     videoId,
     youtube,
     tvYoutube,
@@ -1133,13 +1409,16 @@ export default function useVideoDetails(
           vp9SdrHlsUrl: videoInfo?.vp9_hls_url,
           youtubeHlsUrl: videoInfo?.hls_manifest_url,
           progressiveUrl: httpVideoURL,
+          tvProgressiveUrl: videoInfo?.tv_progressive_url,
         },
-        playbackMode,
+        tvHighQuality && videoInfo?.sabr_hls_url ? "sabr" : playbackMode,
         vlcEnabled ? "vlc" : "native",
       ),
     [
       videoInfo?.vlc_source,
       videoInfo?.sabr_hls_url,
+      videoInfo?.tv_progressive_url,
+      tvHighQuality,
       videoInfo?.generated_hls_url,
       videoInfo?.vp9_hdr_hls_url,
       videoInfo?.vp9_hdr_retry_hls_url,
@@ -1152,8 +1431,16 @@ export default function useVideoDetails(
   );
 
   const [ladderIndex, setLadderIndex] = useState(0);
+  const [ladderExhausted, setLadderExhausted] = useState(false);
+  const [manualRetryId, setManualRetryId] = useState(0);
+  const [manualRetryPending, setManualRetryPending] = useState(false);
   const ladderRef = useRef<PlaybackStep[]>([]);
-  const ladderIndexRef = useRef(0);
+  const playbackAttemptRef = useRef(new PlaybackAttemptController());
+  const manualAttemptKeyRef = useRef("");
+  const manualSourceIdentityRef = useRef({
+    uri: undefined as string | undefined,
+    id: 0,
+  });
 
   // A new set of sources — another video, a refresh, a changed setting —
   // starts at the top again. Merely re-delivering the same steps must not
@@ -1162,8 +1449,10 @@ export default function useVideoDetails(
   useEffect(() => {
     if (!sameLadder(ladderRef.current, ladder)) {
       ladderRef.current = ladder;
-      ladderIndexRef.current = 0;
+      playbackAttemptRef.current.reset();
+      setLadderExhausted(false);
       setLadderIndex(0);
+      setManualRetryPending(false);
     }
   }, [ladder]);
 
@@ -1176,7 +1465,18 @@ export default function useVideoDetails(
       : undefined;
   const currentStep = automatic
     ? automaticState?.source
-    : ladder[Math.min(ladderIndex, ladder.length - 1)];
+    : ladderExhausted || manualRetryPending
+      ? undefined
+      : ladder[Math.min(ladderIndex, ladder.length - 1)];
+  const currentUri = currentStep?.uri;
+  if (manualSourceIdentityRef.current.uri !== currentUri) {
+    manualSourceIdentityRef.current = {
+      uri: currentUri,
+      id: manualSourceIdentityRef.current.id + 1,
+    };
+  }
+  const manualAttemptKey = `manual:${manualRetryId}:${manualSourceIdentityRef.current.id}:${ladderIndex}`;
+  manualAttemptKeyRef.current = manualAttemptKey;
   const automaticSession = automaticState?.session;
   const automaticAttemptId = automaticState?.attemptId;
   const automaticCallbacks = useMemo(
@@ -1211,6 +1511,14 @@ export default function useVideoDetails(
     startTime.seconds,
     videoInfo?.durationSeconds,
     startTime.fromPlayback,
+  );
+
+  const videoUrl = useMemo(
+    () =>
+      tvSystemPlayer && !tvShorts
+        ? hlsResumeUri(currentUri, resumeSeconds)
+        : currentUri,
+    [currentUri, resumeSeconds, tvSystemPlayer, tvShorts],
   );
 
   useEffect(() => {
@@ -1251,12 +1559,7 @@ export default function useVideoDetails(
       }
       return false;
     },
-    [
-      automatic,
-      automaticCallbacks,
-      tvSystemPlayer,
-      videoId,
-    ],
+    [automatic, automaticCallbacks, tvSystemPlayer, videoId],
   );
 
   /**
@@ -1264,43 +1567,58 @@ export default function useVideoDetails(
    *
    * @returns whether another step was left.
    */
-  const reportPlaybackFailure = useCallback((reason: string) => {
-    // Deliberately through refs instead of the state updater: there the logging
-    // would be a side effect that React is allowed to run twice.
-    const index = ladderIndexRef.current;
-    const steps = ladderRef.current;
-    const next = index + 1;
-    const position = positionRef.current;
-
-    if (next >= steps.length) {
-      LOGGER.warn(
-        `Wiedergabe gescheitert (${reason}) — keine weitere Stufe vorhanden.`,
+  const reportPlaybackFailure = useCallback(
+    (reason: string, failedAttemptKey?: string) => {
+      // Deliberately through refs instead of the state updater: there the logging
+      // would be a side effect that React is allowed to run twice.
+      const steps = ladderRef.current;
+      const position = positionRef.current;
+      const activeAttemptKey = manualAttemptKeyRef.current;
+      if (
+        failedAttemptKey !== undefined &&
+        failedAttemptKey !== activeAttemptKey
+      )
+        return;
+      const transition = playbackAttemptRef.current.fail(
+        activeAttemptKey,
+        steps.length,
       );
-      return;
-    }
+      if (transition.kind === "ignored") return;
+      if (transition.kind === "exhausted") {
+        LOGGER.warn(
+          `Wiedergabe gescheitert (${reason}) — keine weitere Stufe vorhanden.`,
+        );
+        setLadderExhausted(true);
+        return;
+      }
 
-    LOGGER.warn(
-      `Wiedergabe gescheitert (${reason}) auf Stufe ${index + 1}/${steps.length} — ` +
-        `weiter mit ${steps[next].label}${
-          position !== undefined && position > 0
-            ? ` ab ${Math.floor(position)} s`
-            : ""
-        }.`,
-    );
+      const next = transition.index;
+      LOGGER.warn(
+        `Wiedergabe gescheitert (${reason}) auf Stufe ${next}/${steps.length} — ` +
+          `weiter mit ${steps[next].label}${
+            position !== undefined && position > 0
+              ? ` ab ${Math.floor(position)} s`
+              : ""
+          }.`,
+      );
 
-    ladderIndexRef.current = next;
-    setLadderIndex(next);
+      setLadderIndex(next);
 
-    // The next step starts where the previous one stopped.
-    if (position !== undefined) {
-      setStartTime(playbackStartAt(position));
-    }
-  }, []);
-
-  LOGGER.debug("Video: ", httpVideoURL);
+      // The next step starts where the previous one stopped.
+      if (position !== undefined) {
+        setStartTime(playbackStartAt(position));
+      }
+    },
+    [],
+  );
 
   const reload = useCallback((continueAtSeconds?: number) => {
     positionRef.current = continueAtSeconds ?? positionRef.current;
+    playbackAttemptRef.current.reset();
+    setManualRetryId(previous => previous + 1);
+    setManualRetryPending(true);
+    setLadderIndex(0);
+    setLadderExhausted(false);
     setStartTime(playbackStartAt(positionRef.current));
     setRefresh(previous => !previous);
   }, []);
@@ -1320,7 +1638,7 @@ export default function useVideoDetails(
     ? automaticCallbacks.fail
     : reportPlaybackFailure;
   const reportFailureUnlessOffline = useCallback(
-    (reason: string) => {
+    (reason: string, failedAttemptKey?: string) => {
       if (connectionLostRef.current) {
         LOGGER.info(
           `Playback stopped while offline (${reason}) — waiting for the connection.`,
@@ -1328,9 +1646,10 @@ export default function useVideoDetails(
         waitingForNetworkRef.current = true;
         return;
       }
-      sourceFailure(reason);
+      if (automatic) sourceFailure(reason);
+      else reportPlaybackFailure(reason, failedAttemptKey);
     },
-    [sourceFailure],
+    [automatic, reportPlaybackFailure, sourceFailure],
   );
   // Follows the undebounced state too: a drop shorter than the debounce
   // never counts as a reconnect, yet the player may already be waiting.
@@ -1536,7 +1855,7 @@ export default function useVideoDetails(
     hlsManifestUrl: videoInfo?.generated_hls_url ?? videoInfo?.hls_manifest_url,
     httpVideoURL,
     /** The source currently in effect — the result of the plan phase 4.1 ladder. */
-    videoUrl: currentStep?.uri,
+    videoUrl,
     playbackSource: currentStep,
     playbackLadderSize: automatic
       ? (automaticState?.sessionOrderSize ?? 0)
@@ -1549,7 +1868,7 @@ export default function useVideoDetails(
     onPlaybackAdvanced: automatic ? automaticCallbacks.advance : undefined,
     playbackAttemptKey: automaticState
       ? `auto:${automaticState.runId}:${automaticState.attemptId}`
-      : undefined,
+      : manualAttemptKey,
     /** Why automatic playback gave up, as a message key for the screens. */
     playbackFailureKey: automaticPlaybackFailureKey(automatic, automaticState),
     reportProgress,

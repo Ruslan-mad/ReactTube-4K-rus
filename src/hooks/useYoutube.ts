@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from "react";
+import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 
 import {Innertube, UniversalCache} from "../utils/Youtube";
 
@@ -18,6 +18,7 @@ import {
   withDeadline,
   withRequestTimeout,
 } from "@/utils/network/connectivity";
+import {createSingleFlightPromise} from "@/utils/singleFlightPromise";
 
 const LOGGER = Logger.extend("INNERTUBE");
 
@@ -62,6 +63,9 @@ async function resolveVisitorData(): Promise<{
   return {source: "unavailable"};
 }
 
+const resolveVisitorDataInFlight =
+  createSingleFlightPromise(resolveVisitorData);
+
 export type YoutubeSessionStatus = "loading" | "ready" | "failed";
 
 export interface YoutubeSession {
@@ -102,7 +106,7 @@ export default function useYoutube(): YoutubeSession {
     let active = true;
     setStatus("loading");
 
-    resolveVisitorData()
+    resolveVisitorDataInFlight()
       .then(async visitor => {
         const instance = await Innertube.create({
           lang: language.key,
@@ -160,5 +164,8 @@ export default function useYoutube(): YoutubeSession {
     }
   });
 
-  return {instance: youtube, status, error, retry};
+  return useMemo(
+    () => ({instance: youtube, status, error, retry}),
+    [error, retry, status, youtube],
+  );
 }

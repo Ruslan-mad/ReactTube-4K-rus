@@ -10,11 +10,13 @@ import {
   SubtitleCue,
   SubtitleTrack,
 } from "@/utils/Subtitles";
+import {createTimedAbortController} from "@/utils/TimedAbortController";
 
 const LOGGER = Logger.extend("SUBTITLES");
 
 /** Switching back and forth between tracks should not refetch them. */
 const CACHE_SIZE = 8;
+const SUBTITLE_REQUEST_TIMEOUT_MS = 15_000;
 const cache = new Map<string, SubtitleCue[]>();
 
 /**
@@ -44,7 +46,11 @@ class SubtitleRateLimitError extends Error {
   }
 }
 
-async function loadCues(url: string, translation: boolean) {
+async function loadCues(
+  url: string,
+  translation: boolean,
+  signal: AbortSignal,
+) {
   const cached = cache.get(url);
   if (cached) {
     return cached;
@@ -59,7 +65,7 @@ async function loadCues(url: string, translation: boolean) {
       true,
     );
   }
-  const response = await fetch(url);
+  const response = await fetch(url, {signal});
   if (response.status === 429) {
     if (translation) {
       translationRateLimitedUntil =
@@ -109,16 +115,15 @@ export function useSubtitleCues(track?: SubtitleTrack) {
       LOGGER.warn(`Track ${track.id} needs a PoToken; it may load empty`);
     }
     let cancelled = false;
-    loadCues(getSubtitleUrl(track), !!track.translation)
+    const request = createTimedAbortController(SUBTITLE_REQUEST_TIMEOUT_MS);
+    loadCues(getSubtitleUrl(track), !!track.translation, request.signal)
       .then(result => {
         if (!cancelled) {
           setCues(result);
         }
       })
       .catch(error => {
-        if (cancelled) {
-          return;
-        }
+        if (cancelled) return;
         LOGGER.warn(`Loading subtitles ${track.id} failed: ${error}`);
         showMessage({
           type: "warning",
@@ -126,9 +131,12 @@ export function useSubtitleCues(track?: SubtitleTrack) {
           // Long enough to read; the default is meant for short confirmations.
           duration: 4000,
         });
-      });
+      })
+      .finally(request.dispose);
     return () => {
       cancelled = true;
+      request.abort();
+      request.dispose();
     };
     // `t` only changes with the UI language, which must not refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps

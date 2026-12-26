@@ -133,13 +133,14 @@ export function selectedVideoQualityOption(
 interface MasterVariant {
   /** Index of the `#EXT-X-STREAM-INF` line. */
   infoLine: number;
-  /** Index of the URI line that belongs to it. */
-  uriLine: number;
+  /** Index of the URI line that belongs to it, when the entry is complete. */
+  uriLine?: number;
   tier: number;
   width?: number;
   height?: number;
   codecs?: string[];
   videoRange?: string;
+  audioGroup?: string;
 }
 
 export function isHdrVideoFormat(format: {
@@ -150,9 +151,24 @@ export function isHdrVideoFormat(format: {
     format.color_info?.transfer_characteristics ?? "",
   ).toUpperCase();
   if (
-    ["16", "18", "SMPTEST2084", "ARIB_STD_B67", "PQ", "HLG"].includes(transfer)
+    [
+      "16",
+      "18",
+      "SMPTEST2084",
+      "SMPTE_ST_2084",
+      "ARIB_STD_B67",
+      "PQ",
+      "HLG",
+    ].includes(transfer)
   ) {
     return true;
+  }
+  // A known SDR transfer characteristic is stronger evidence than a codec's
+  // bit depth: both VP9 Profile 2 and ten-bit AV1/HEVC can carry SDR video.
+  if (
+    ["1", "6", "13", "14", "15", "BT709", "BT2020_10", "SDR"].includes(transfer)
+  ) {
+    return false;
   }
   const codecs = /codecs="([^"]+)"/i.exec(format.mime_type ?? "")?.[1] ?? "";
   return codecs.split(",").some(codec => {
@@ -202,12 +218,18 @@ function parseVariants(lines: readonly string[]): MasterVariant[] {
       uriLine < lines.length &&
       (lines[uriLine].trim() === "" || lines[uriLine].startsWith("#"))
     ) {
+      if (lines[uriLine].startsWith("#EXT-X-STREAM-INF")) break;
       uriLine++;
     }
     const resolution = /RESOLUTION=(\d+)x(\d+)/.exec(line);
     const codecsMatch =
       /(?:^|[:,])CODECS=(?:"([^"]*)"|'([^']*)'|([^,]*))/i.exec(line);
     const codecList = codecsMatch?.slice(1).find(Boolean);
+    const audioGroup = /(?:^|[:,])AUDIO=(?:"([^"]*)"|'([^']*)'|([^,]*))/i
+      .exec(line)
+      ?.slice(1)
+      .find(Boolean)
+      ?.trim();
     const videoRange = /(?:^|[:,])VIDEO-RANGE=(?:"([^"]*)"|'([^']*)'|([^,]*))/i
       .exec(line)
       ?.slice(1)
@@ -216,7 +238,12 @@ function parseVariants(lines: readonly string[]): MasterVariant[] {
       .toUpperCase();
     variants.push({
       infoLine: index,
-      uriLine,
+      uriLine:
+        uriLine < lines.length &&
+        !lines[uriLine].startsWith("#") &&
+        lines[uriLine].trim() !== ""
+          ? uriLine
+          : undefined,
       tier: resolution
         ? streamQualityTier(Number(resolution[1]), Number(resolution[2]))
         : 0,
@@ -224,6 +251,7 @@ function parseVariants(lines: readonly string[]): MasterVariant[] {
       height: resolution ? Number(resolution[2]) : undefined,
       codecs: codecList?.split(",").map(codec => codec.trim().toLowerCase()),
       videoRange,
+      audioGroup,
     });
   });
   return variants;
@@ -237,16 +265,17 @@ export function stripHdrVariantsFromHlsMaster(master: string): string {
     const hdr =
       variant.videoRange === "PQ" ||
       variant.videoRange === "HLG" ||
-      variant.codecs?.some(
-        value =>
-          /^vp09\.02(?:\.|$)/.test(value) ||
-          /^vp9\.2(?:\.|$)/.test(value) ||
-          /^av01\..*\.10(?:\.|$)/.test(value) ||
-          /^(?:hev1|hvc1)\.2(?:\.|$)/.test(value),
-      );
+      (variant.videoRange !== "SDR" &&
+        variant.codecs?.some(
+          value =>
+            /^vp09\.02(?:\.|$)/.test(value) ||
+            /^vp9\.2(?:\.|$)/.test(value) ||
+            /^av01\..*\.10(?:\.|$)/.test(value) ||
+            /^(?:hev1|hvc1)\.2(?:\.|$)/.test(value),
+        ));
     if (hdr) {
       dropped.add(variant.infoLine);
-      dropped.add(variant.uriLine);
+      if (variant.uriLine !== undefined) dropped.add(variant.uriLine);
     }
   }
   return lines.filter((_, index) => !dropped.has(index)).join("\n");
@@ -263,7 +292,9 @@ function variantMatchesCodec(
     return variant.codecs.some(value => /^avc1(?:\.|$)/.test(value));
   if (codec === "vp9-sdr") {
     return (
-      variant.codecs.some(value => /^vp09\.00(?:\.|$)/.test(value)) &&
+      (variant.codecs.some(value => /^vp09\.00(?:\.|$)/.test(value)) ||
+        (variant.videoRange === "SDR" &&
+          variant.codecs.some(value => /^vp09\.02(?:\.|$)/.test(value)))) &&
       (!variant.videoRange || variant.videoRange === "SDR")
     );
   }
@@ -271,6 +302,133 @@ function variantMatchesCodec(
     variant.codecs.some(value => /^vp09\.02\.[^.]+\.10(?:\.|$)/.test(value)) &&
     (variant.videoRange === "PQ" || variant.videoRange === "HLG")
   );
+}
+
+export const ADAPTIVE_SDR_STARTUP_MARKER = "#REACTTUBE-ADAPTIVE-SDR-STARTUP";
+
+interface AdaptiveHlsMaster {
+  master: string;
+  tier: number;
+  initialTier: number;
+  variants: number;
+  first: MasterVariant;
+}
+
+function adaptiveCodecGroup(
+  variant: MasterVariant,
+  codec: "avc1" | "vp9-sdr",
+): string | undefined {
+  const videoCodec = variant.codecs?.find(value =>
+    codec === "avc1"
+      ? /^avc1(?:\.|$)/.test(value)
+      : /^vp09\.(?:00|02)(?:\.|$)/.test(value),
+  );
+  if (!videoCodec) return undefined;
+  const profile =
+    codec === "avc1"
+      ? `${videoCodec.split(".")[0]}.${videoCodec.split(".")[1]?.slice(0, 4)}`
+      : videoCodec.split(".").slice(0, 2).join(".");
+  const audioCodecs =
+    variant.codecs
+      ?.filter(
+        value => !/^(?:avc1|vp09|vp9|av01|hev1|hvc1)(?:\.|$)/.test(value),
+      )
+      .sort()
+      .join(",") ?? "";
+  return [
+    profile,
+    variant.videoRange ?? "unspecified",
+    variant.audioGroup ?? "default-audio",
+    audioCodecs,
+  ].join("|");
+}
+
+function buildAdaptiveHlsMaster(
+  master: string,
+  parsedVariants: readonly MasterVariant[],
+  ceiling: number,
+  codec: "avc1" | "vp9-sdr",
+): AdaptiveHlsMaster | undefined {
+  const lines = master.split("\n");
+  const candidates = parsedVariants.filter(
+    variant =>
+      variant.uriLine !== undefined &&
+      variant.tier > 0 &&
+      variant.tier <= ceiling &&
+      variantMatchesCodec(variant, codec) &&
+      (codec !== "avc1" ||
+        (variant.videoRange !== "PQ" && variant.videoRange !== "HLG")),
+  );
+  const groups = new Map<string, MasterVariant[]>();
+  for (const variant of candidates) {
+    const key = adaptiveCodecGroup(variant, codec);
+    if (!key) continue;
+    groups.set(key, [...(groups.get(key) ?? []), variant]);
+  }
+  const compatible = [...groups.values()].sort((a, b) => {
+    const maxTierA = Math.max(...a.map(variant => variant.tier));
+    const maxTierB = Math.max(...b.map(variant => variant.tier));
+    return maxTierB - maxTierA || b.length - a.length;
+  })[0];
+  if (!compatible?.length) return undefined;
+
+  const tiers = [...new Set(compatible.map(variant => variant.tier))].sort(
+    (a, b) => a - b,
+  );
+  if (tiers.length < 2) return undefined;
+  const selectedTier = Math.max(...compatible.map(variant => variant.tier));
+  if (codec === "vp9-sdr" && selectedTier < 1440) return undefined;
+  const initialTier = tiers.includes(720)
+    ? 720
+    : tiers.includes(1080)
+      ? 1080
+      : tiers.reduce((best, tier) =>
+          Math.abs(tier - 720) < Math.abs(best - 720) ||
+          (Math.abs(tier - 720) === Math.abs(best - 720) && tier < best)
+            ? tier
+            : best,
+        );
+  const ordered = [...compatible].sort((a, b) => {
+    if (a.tier === initialTier && b.tier !== initialTier) return -1;
+    if (b.tier === initialTier && a.tier !== initialTier) return 1;
+    return b.tier - a.tier || a.infoLine - b.infoLine;
+  });
+  const tierByLines = new Set<number>();
+  for (const variant of parsedVariants) {
+    tierByLines.add(variant.infoLine);
+    if (variant.uriLine !== undefined) tierByLines.add(variant.uriLine);
+  }
+  const selectedAudioGroups = new Set(
+    ordered
+      .map(variant => variant.audioGroup)
+      .filter((group): group is string => group !== undefined),
+  );
+  const preamble = lines
+    .filter((_, index) => !tierByLines.has(index))
+    .filter(line => {
+      if (
+        selectedAudioGroups.size === 0 ||
+        !line.startsWith("#EXT-X-MEDIA:") ||
+        !/TYPE=AUDIO(?:,|$)/i.test(line)
+      ) {
+        return true;
+      }
+      const group = /GROUP-ID="([^"]+)"/i.exec(line)?.[1];
+      return group === undefined || selectedAudioGroups.has(group);
+    });
+  const variantLines = ordered.flatMap(variant => [
+    lines[variant.infoLine],
+    lines[variant.uriLine!],
+  ]);
+  return {
+    master: [...preamble, ADAPTIVE_SDR_STARTUP_MARKER, ...variantLines].join(
+      "\n",
+    ),
+    tier: selectedTier,
+    initialTier,
+    variants: ordered.length,
+    first: ordered[0],
+  };
 }
 
 export interface HlsQualityPinOptions {
@@ -290,6 +448,7 @@ export interface HlsQualityPin {
   height?: number;
   codecs?: string[];
   videoRange?: string;
+  audioGroup?: string;
 }
 
 /**
@@ -307,8 +466,24 @@ export function pinHlsMasterToQuality(
   wanted: number,
   options?: HlsQualityPinOptions,
 ): HlsQualityPin {
+  return pinParsedHlsMasterToQuality(
+    master,
+    parseVariants(master.split("\n")),
+    wanted,
+    options,
+  );
+}
+
+function pinParsedHlsMasterToQuality(
+  master: string,
+  parsedVariants: readonly MasterVariant[],
+  wanted: number,
+  options?: HlsQualityPinOptions,
+): HlsQualityPin {
   const lines = master.split("\n");
-  const allVariants = parseVariants(lines);
+  const allVariants = parsedVariants.filter(
+    variant => variant.uriLine !== undefined,
+  );
   const variants = options?.codec
     ? allVariants.filter(variant =>
         variantMatchesCodec(variant, options.codec!),
@@ -316,8 +491,7 @@ export function pinHlsMasterToQuality(
     : allVariants;
   const cappedVariants = options?.maxQualityTier
     ? variants.filter(
-        variant =>
-          variant.tier > 0 && variant.tier <= options.maxQualityTier!,
+        variant => variant.tier > 0 && variant.tier <= options.maxQualityTier!,
       )
     : variants;
   const tiers = [
@@ -331,8 +505,7 @@ export function pinHlsMasterToQuality(
   if (tier === undefined) {
     return {
       master,
-      variants:
-        options?.codec || options?.maxQualityTier ? 0 : variants.length,
+      variants: options?.codec || options?.maxQualityTier ? 0 : variants.length,
     };
   }
 
@@ -340,8 +513,9 @@ export function pinHlsMasterToQuality(
 
   const dropped = new Set<number>();
   let kept = 0;
-  for (const variant of allVariants) {
+  for (const variant of parsedVariants) {
     if (
+      variant.uriLine !== undefined &&
       (!options?.maxQualityTier ||
         (variant.tier > 0 && variant.tier <= options.maxQualityTier)) &&
       variant.tier === tier &&
@@ -351,7 +525,7 @@ export function pinHlsMasterToQuality(
       continue;
     }
     dropped.add(variant.infoLine);
-    dropped.add(variant.uriLine);
+    if (variant.uriLine !== undefined) dropped.add(variant.uriLine);
   }
 
   return {
@@ -362,6 +536,7 @@ export function pinHlsMasterToQuality(
     height: firstKept?.height,
     codecs: firstKept?.codecs,
     videoRange: firstKept?.videoRange,
+    audioGroup: firstKept?.audioGroup,
   };
 }
 
@@ -405,9 +580,25 @@ export async function pinRemoteHlsMaster(
   signal?: AbortSignal,
   options?: HlsQualityPinOptions,
 ): Promise<(HlsQualityPin & {uri: string}) | undefined> {
-  const response = await fetch(url, {signal});
-  if (!response.ok) return undefined;
-  let text = await response.text();
+  const controller = new AbortController();
+  const abortFromCaller = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", abortFromCaller, {once: true});
+  const timer = setTimeout(
+    () => controller.abort(),
+    YOUTUBE_HLS_MASTER_TIMEOUT_MS,
+  );
+  let text: string;
+  try {
+    const response = await fetch(url, {signal: controller.signal});
+    if (!response.ok) return undefined;
+    text = await response.text();
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abortFromCaller);
+  }
   if (!text.startsWith("#EXTM3U")) return undefined;
   if (options?.excludeHdrVariants) {
     text = stripHdrVariantsFromHlsMaster(text);
@@ -435,6 +626,8 @@ export interface PinnedHlsVariant {
   height?: number;
   codecs?: string[];
   videoRange?: string;
+  /** Initial tier for a marked adaptive startup master. */
+  initialTier?: number;
 }
 
 export interface RemoteYoutubeHlsVp9Selection {
@@ -445,6 +638,8 @@ export interface RemoteYoutubeHlsVp9Selection {
   hdrRetry?: PinnedHlsVariant;
   vp9?: PinnedHlsVariant;
   avc1080?: PinnedHlsVariant;
+  /** Available high quality tiers that have a decoder-compatible VP9 variant. */
+  availableTiers?: number[];
 }
 
 /** Removes only the CODECS attribute from a muxed PQ VP9 profile2 variant. */
@@ -458,12 +653,16 @@ function removeVp9Profile2CodecsAttribute(master: string):
     if (!line.startsWith("#EXT-X-STREAM-INF:")) return line;
     const match = /CODECS="([^"]+)"/i.exec(line);
     if (!match) return line;
-    const variant = parseVariants([line])[0];
-    if (
-      variant?.videoRange !== "PQ" ||
-      !variantMatchesCodec(variant, "vp9-hdr")
-    )
-      return line;
+    const videoRange = /VIDEO-RANGE=(?:"([^"]*)"|'([^']*)'|([^,]*))/i
+      .exec(line)
+      ?.slice(1)
+      .find(Boolean)
+      ?.trim()
+      .toUpperCase();
+    const hasHdrVp9Profile2 = match[1]
+      .split(",")
+      .some(codec => /^vp09\.02\.[^.]+\.10(?:\.|$)/i.test(codec.trim()));
+    if (videoRange !== "PQ" || !hasHdrVp9Profile2) return line;
     const start =
       match.index > 0 && line[match.index - 1] === ","
         ? match.index - 1
@@ -489,7 +688,7 @@ export async function selectRemoteYoutubeHlsVp9(
   url: string,
   wanted: number,
   signal?: AbortSignal,
-  options?: {allowHdr?: boolean},
+  options?: {allowHdr?: boolean; adaptiveSdrStartup?: boolean},
 ): Promise<RemoteYoutubeHlsVp9Selection> {
   const controller = new AbortController();
   const abortFromCaller = () => controller.abort();
@@ -514,10 +713,27 @@ export async function selectRemoteYoutubeHlsVp9(
   }
   if (!text.startsWith("#EXTM3U")) return {status: "invalid_manifest"};
 
+  const allVariants = parseVariants(text.split("\n"));
+  const availableTiers = [
+    ...new Set(
+      allVariants
+        .filter(
+          variant =>
+            variant.uriLine !== undefined &&
+            (variantMatchesCodec(variant, "vp9-sdr") ||
+              (options?.allowHdr && variantMatchesCodec(variant, "vp9-hdr"))),
+        )
+        .map(variant => variant.tier)
+        .filter(tier => tier >= 1440),
+    ),
+  ].sort((a, b) => b - a);
+
   const hdrCandidate = options?.allowHdr
-    ? pinHlsMasterToQuality(text, wanted, {codec: "vp9-hdr"})
+    ? pinParsedHlsMasterToQuality(text, allVariants, wanted, {
+        codec: "vp9-hdr",
+      })
     : undefined;
-  const sdr = pinHlsMasterToQuality(text, wanted, {
+  const sdr = pinParsedHlsMasterToQuality(text, allVariants, wanted, {
     codec: "vp9-sdr",
   });
   const hdr =
@@ -526,7 +742,22 @@ export async function selectRemoteYoutubeHlsVp9(
     hdrCandidate.tier >= (sdr.tier ?? 0)
       ? hdrCandidate
       : undefined;
-  const avc = pinHlsMasterToQuality(text, 1080, {codec: "avc1"});
+  const avc = pinParsedHlsMasterToQuality(text, allVariants, 1080, {
+    codec: "avc1",
+  });
+  const adaptiveVp9 = options?.adaptiveSdrStartup
+    ? buildAdaptiveHlsMaster(text, allVariants, wanted, "vp9-sdr")
+    : undefined;
+  const adaptiveAvc =
+    options?.adaptiveSdrStartup &&
+    !allVariants.some(
+      variant =>
+        variant.uriLine !== undefined &&
+        variant.tier >= 2160 &&
+        variantMatchesCodec(variant, "vp9-sdr"),
+    )
+      ? buildAdaptiveHlsMaster(text, allVariants, 1080, "avc1")
+      : undefined;
   const hdrUri =
     hdr?.tier !== undefined && hdr.variants > 0
       ? hlsMasterDataUri(absolutizeHlsMaster(hdr.master, url))
@@ -539,25 +770,39 @@ export async function selectRemoteYoutubeHlsVp9(
     ? hlsMasterDataUri(absolutizeHlsMaster(noCodecsHdr.master, url))
     : undefined;
   const vp9Uri =
-    sdr.tier !== undefined && sdr.tier >= 1440 && sdr.variants > 0
-      ? hlsMasterDataUri(absolutizeHlsMaster(sdr.master, url))
-      : undefined;
+    adaptiveVp9 && adaptiveVp9.variants > 1
+      ? hlsMasterDataUri(absolutizeHlsMaster(adaptiveVp9.master, url))
+      : sdr.tier !== undefined && sdr.tier >= 1440 && sdr.variants > 0
+        ? hlsMasterDataUri(absolutizeHlsMaster(sdr.master, url))
+        : undefined;
   const avcUri =
-    avc.tier !== undefined && avc.variants > 0
-      ? hlsMasterDataUri(absolutizeHlsMaster(avc.master, url))
-      : undefined;
+    adaptiveAvc && adaptiveAvc.variants > 1
+      ? hlsMasterDataUri(absolutizeHlsMaster(adaptiveAvc.master, url))
+      : avc.tier !== undefined && avc.variants > 0
+        ? hlsMasterDataUri(absolutizeHlsMaster(avc.master, url))
+        : undefined;
 
   return {
     status: vp9Uri || hdrUri ? "selected" : "vp9_not_found",
+    availableTiers,
     vp9: vp9Uri
       ? {
           uri: vp9Uri,
-          tier: sdr.tier!,
-          variants: sdr.variants,
-          width: sdr.width,
-          height: sdr.height,
-          codecs: sdr.codecs,
-          videoRange: sdr.videoRange ?? "SDR",
+          tier: adaptiveVp9 !== undefined ? adaptiveVp9.tier : sdr.tier!,
+          initialTier:
+            adaptiveVp9 !== undefined ? adaptiveVp9.initialTier : undefined,
+          variants:
+            adaptiveVp9 !== undefined ? adaptiveVp9.variants : sdr.variants,
+          width:
+            adaptiveVp9 !== undefined ? adaptiveVp9.first.width : sdr.width,
+          height:
+            adaptiveVp9 !== undefined ? adaptiveVp9.first.height : sdr.height,
+          codecs:
+            adaptiveVp9 !== undefined ? adaptiveVp9.first.codecs : sdr.codecs,
+          videoRange:
+            adaptiveVp9 !== undefined
+              ? (adaptiveVp9.first.videoRange ?? "SDR")
+              : (sdr.videoRange ?? "SDR"),
         }
       : undefined,
     hdr: hdrUri
@@ -585,12 +830,21 @@ export async function selectRemoteYoutubeHlsVp9(
     avc1080: avcUri
       ? {
           uri: avcUri,
-          tier: avc.tier!,
-          variants: avc.variants,
-          width: avc.width,
-          height: avc.height,
-          codecs: avc.codecs,
-          videoRange: avc.videoRange ?? "SDR",
+          tier: adaptiveAvc !== undefined ? adaptiveAvc.tier : avc.tier!,
+          initialTier:
+            adaptiveAvc !== undefined ? adaptiveAvc.initialTier : undefined,
+          variants:
+            adaptiveAvc !== undefined ? adaptiveAvc.variants : avc.variants,
+          width:
+            adaptiveAvc !== undefined ? adaptiveAvc.first.width : avc.width,
+          height:
+            adaptiveAvc !== undefined ? adaptiveAvc.first.height : avc.height,
+          codecs:
+            adaptiveAvc !== undefined ? adaptiveAvc.first.codecs : avc.codecs,
+          videoRange:
+            adaptiveAvc !== undefined
+              ? (adaptiveAvc.first.videoRange ?? "SDR")
+              : (avc.videoRange ?? "SDR"),
         }
       : undefined,
   };

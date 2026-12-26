@@ -83,6 +83,7 @@ export function stepShortIndex(
 export function getShortsWindow(
   videoIds: readonly string[],
   index: number,
+  preloadNext = true,
 ): ShortsWindowEntry[] {
   const entries: ShortsWindowEntry[] = [];
   const roles: [number, ShortRole][] = [
@@ -92,6 +93,7 @@ export function getShortsWindow(
   ];
 
   for (const [position, role] of roles) {
+    if (role === "next" && !preloadNext) continue;
     const videoId = videoIds[position];
     if (videoId) {
       entries.push({videoId, role});

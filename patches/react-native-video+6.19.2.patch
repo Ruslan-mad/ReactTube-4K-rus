@@ -212,7 +212,7 @@ index 9f639d6..c72d121 100644
          player.seek(
              to: cmSeekTime, toleranceBefore: tolerance, toleranceAfter: tolerance,
 diff --git a/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift b/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift
-index 8788d83..6407ab0 100644
+index 8788d83..92987da 100644
 --- a/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift
 +++ b/node_modules/react-native-video/ios/Video/Features/RCTVideoTVUtils.swift
 @@ -8,18 +8,20 @@ import Foundation
@@ -239,7 +239,7 @@ index 8788d83..6407ab0 100644
              var metadata = [AVMetadataItem]()
  
              // Create a metadata item that contains the chapter title.
-@@ -33,16 +35,40 @@ import Foundation
+@@ -33,16 +35,52 @@ import Foundation
              let timeRange = CMTimeRangeFromTimeToTime(start: startTime, end: endTime)
  
              // Image
@@ -257,37 +257,49 @@ index 8788d83..6407ab0 100644
              return AVTimedMetadataGroup(items: metadata, timeRange: timeRange)
          }
 +
-+        /// Loads all chapter images in parallel. The images used to be fetched
-+        /// one after another while the player item was prepared, which held
-+        /// back the start of playback by one request per chapter.
++        /// Loads chapter images with bounded concurrency so distant thumbnails
++        /// cannot consume every available connection at once.
 +        static func loadChapterArtwork(_ chapters: [Chapter]) async -> [String: Data] {
-+            let uris = Set(chapters.compactMap(\.uri))
++            let uris = Array(Set(chapters.compactMap(\.uri)))
 +
 +            return await withTaskGroup(of: (String, Data?).self) { group in
-+                for imgUri in uris {
-+                    group.addTask {
-+                        guard let url = URL(string: imgUri),
-+                              let (data, _) = try? await URLSession.shared.data(from: url),
-+                              let pngData = UIImage(data: data)?.pngData() else {
-+                            return (imgUri, nil)
-+                        }
-+                        return (imgUri, pngData)
++                var artwork = [String: Data]()
++                var nextUri = uris.makeIterator()
++                for _ in 0..<min(3, uris.count) {
++                    if let imgUri = nextUri.next() {
++                        group.addTask { await loadChapterArtwork(uri: imgUri) }
 +                    }
 +                }
 +
-+                var artwork = [String: Data]()
-+                for await (imgUri, data) in group {
++                while let (imgUri, data) = await group.next() {
++                    if Task.isCancelled {
++                        group.cancelAll()
++                        break
++                    }
 +                    if let data {
 +                        artwork[imgUri] = data
++                    }
++                    if let next = nextUri.next() {
++                        group.addTask { await loadChapterArtwork(uri: next) }
 +                    }
 +                }
 +                return artwork
 +            }
 +        }
++
++        private static func loadChapterArtwork(uri: String) async -> (String, Data?) {
++            guard !Task.isCancelled,
++                  let url = URL(string: uri),
++                  let (data, _) = try? await URLSession.shared.data(from: url),
++                  !Task.isCancelled,
++                  let pngData = UIImage(data: data)?.pngData()
++            else { return (uri, nil) }
++            return (uri, pngData)
++        }
      }
  #endif
 diff --git a/node_modules/react-native-video/ios/Video/RCTVideo.swift b/node_modules/react-native-video/ios/Video/RCTVideo.swift
-index 5f2f5f6..75b295a 100644
+index 5f2f5f6..ed81627 100644
 --- a/node_modules/react-native-video/ios/Video/RCTVideo.swift
 +++ b/node_modules/react-native-video/ios/Video/RCTVideo.swift
 @@ -6,6 +6,62 @@ import Foundation
@@ -361,7 +373,7 @@ index 5f2f5f6..75b295a 100644
  
      /** For sending videoProgress events */
      private var _controls = false
-@@ -63,6 +120,13 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -63,6 +120,17 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
      var _showNotificationControls = false
      // Buffer last bitrate value received. Initialized to -2 to ensure -1 (sometimes reported by AVPlayer) is not missed
      private var _lastBitrate = -2.0
@@ -369,13 +381,17 @@ index 5f2f5f6..75b295a 100644
 +    private var _didWriteHDRPlaybackStatus = false
 +    @objc var appliesPreferredDisplayCriteriaAutomatically = false
 +    #if os(tvOS)
++        private var _chapterArtworkTask: Task<Void, Never>?
++        private var _customArtworkTask: Task<Void, Never>?
++        private var _chapterArtworkGeneration: UInt64 = 0
++        private var _vp9DataMasterCache: (uri: String, value: (manifest: String, hasProfile2: Bool?, extendedCodec: Bool?, rangeCode: String?, sourceKind: String)?)?
 +        private var _lastNativeMetadataSize = CGSize.zero
 +        private var _lastNativeMetadataVideoId: String?
 +    #endif
      private var _enterPictureInPictureOnLeave = false {
          didSet {
              if isPictureInPictureActive() { return }
-@@ -558,6 +622,14 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -558,6 +626,14 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
          _player?.pause()
          _playerItem = playerItem
@@ -390,15 +406,19 @@ index 5f2f5f6..75b295a 100644
          _playerObserver.playerItem = _playerItem
          setPreferredForwardBufferDuration(_preferredForwardBufferDuration)
          setPlaybackRange(playerItem, withCropStart: _source?.cropStart, withCropEnd: _source?.cropEnd)
-@@ -633,6 +705,7 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -633,6 +709,11 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
      @objc
      func setSrc(_ source: NSDictionary!) {
++        #if os(tvOS)
++            cancelArtworkLoads()
++            _vp9DataMasterCache = nil
++        #endif
 +        _seekRequestID &+= 1
          if self.isSetSourceOngoing || self.nextSource != nil {
              DebugLog("setSrc buffer request")
              self._player?.replaceCurrentItem(with: nil)
-@@ -643,6 +716,15 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -643,6 +724,15 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
          let initializeSource = {
              self._source = VideoSource(source)
@@ -414,7 +434,7 @@ index 5f2f5f6..75b295a 100644
  
              #if USE_GOOGLE_IMA
                  if self.isDaiSource() {
-@@ -682,6 +764,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -682,6 +772,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
                      DebugLog("An error occurred: \(error.localizedDescription)")
  
                      if let self {
@@ -425,28 +445,98 @@ index 5f2f5f6..75b295a 100644
                          self.onVideoError?(["error": error.localizedDescription])
                          self.isSetSourceOngoing = false
                          self.applyNextSource()
-@@ -756,7 +842,20 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -728,6 +822,14 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+ 
+     func playerItemPropegateMetadata(_ playerItem: AVPlayerItem!) async -> AVPlayerItem {
+         var mapping: [AVMetadataIdentifier: Any] = [:]
++        #if os(tvOS)
++            if #available(tvOS 14.0, *), adaptiveSdrStartupManifest {
++                playerItem.startsOnFirstEligibleVariant = true
++            }
++            cancelArtworkLoads()
++            _chapterArtworkGeneration &+= 1
++            let artworkGeneration = _chapterArtworkGeneration
++        #endif
+ 
+         if let title = _source?.customMetadata?.title {
+             mapping[.commonIdentifierTitle] = title
+@@ -745,9 +847,15 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+             mapping[.commonIdentifierDescription] = description
+         }
+ 
+-        if let imageUri = _source?.customMetadata?.imageUri,
+-           let imageData = await RCTVideoUtils.createImageMetadataItem(imageUri: imageUri) {
+-            mapping[.commonIdentifierArtwork] = imageData
++        if let imageUri = _source?.customMetadata?.imageUri {
++            #if os(tvOS)
++                // Attach text immediately. Cover downloads must not delay the
++                // first AVPlayerItem or playback start.
++            #else
++                if let imageData = await RCTVideoUtils.createImageMetadataItem(imageUri: imageUri) {
++                    mapping[.commonIdentifierArtwork] = imageData
++                }
++            #endif
+         }
+ 
+         if #available(iOS 12.2, *), !mapping.isEmpty {
+@@ -755,14 +863,56 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+         }
  
          #if os(tvOS)
++            if let imageUri = _source?.customMetadata?.imageUri, let item = playerItem {
++                _customArtworkTask = Task(priority: .utility) { [weak self, weak item] in
++                    guard let imageData = await RCTVideoUtils.createImageMetadataItem(imageUri: imageUri),
++                          !Task.isCancelled,
++                          let self,
++                          let item,
++                          self._chapterArtworkGeneration == artworkGeneration
++                    else { return }
++                    let artwork = RCTVideoUtils.createMetadataItem(for: .commonIdentifierArtwork, value: imageData)
++                    item.externalMetadata = item.externalMetadata.filter {
++                        $0.identifier != .commonIdentifierArtwork
++                    } + [artwork]
++                    self._customArtworkTask = nil
++                }
++            }
              if let chapters = _chapters {
 +                // Markers go up without images so playback is not held back by
 +                // them; the artwork is attached to this item once it has loaded.
                  playerItem.navigationMarkerGroups = RCTVideoTVUtils.makeNavigationMarkerGroups(chapters)
 +                if let item = playerItem, chapters.contains(where: { $0.uri != nil }) {
-+                    // Holding the item until the images arrive is harmless; a
-+                    // replaced item just receives artwork nobody sees.
-+                    Task.detached(priority: .utility) { [item] in
++                    _chapterArtworkTask = Task(priority: .utility) { [weak self, weak item] in
 +                        let artwork = await RCTVideoTVUtils.loadChapterArtwork(chapters)
-+                        guard !artwork.isEmpty else { return }
-+                        await MainActor.run {
-+                            item.navigationMarkerGroups = RCTVideoTVUtils.makeNavigationMarkerGroups(chapters, artwork: artwork)
-+                        }
++                        guard !Task.isCancelled,
++                              let self,
++                              let item,
++                              self._chapterArtworkGeneration == artworkGeneration,
++                              !artwork.isEmpty
++                        else { return }
++                        item.navigationMarkerGroups = RCTVideoTVUtils.makeNavigationMarkerGroups(chapters, artwork: artwork)
++                        self._chapterArtworkTask = nil
 +                    }
 +                }
              }
          #endif
  
-@@ -853,6 +952,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+         return playerItem
+     }
+ 
++    #if os(tvOS)
++        private var adaptiveSdrStartupManifest: Bool {
++            guard let uri = _source?.uri,
++                  uri.lowercased().hasPrefix("data:application/vnd.apple.mpegurl,"),
++                  let comma = uri.firstIndex(of: ",")
++            else { return false }
++            let encodedMaster = String(uri[uri.index(after: comma)...])
++            let master = encodedMaster.removingPercentEncoding ?? encodedMaster
++            return master.contains("#REACTTUBE-ADAPTIVE-SDR-STARTUP")
++        }
++    #endif
++
+     // MARK: - Prop setters
+ 
+     @objc
+@@ -853,6 +1003,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
      @objc
      func setPaused(_ paused: Bool) {
@@ -456,7 +546,7 @@ index 5f2f5f6..75b295a 100644
          if paused {
              if _adPlaying {
                  #if USE_GOOGLE_IMA
-@@ -886,6 +988,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -886,6 +1039,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
      func setSeek(_ time: NSNumber, _ tolerance: NSNumber) {
          let item: AVPlayerItem? = _player?.currentItem
  
@@ -466,7 +556,7 @@ index 5f2f5f6..75b295a 100644
          _pendingSeek = true
  
          guard item != nil, let player = _player, let item, item.status == AVPlayerItem.Status.readyToPlay else {
-@@ -893,17 +998,46 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -893,17 +1049,46 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
              return
          }
  
@@ -516,7 +606,7 @@ index 5f2f5f6..75b295a 100644
              self.onVideoSeek?(["currentTime": NSNumber(value: Float(CMTimeGetSeconds(item.currentTime()))),
                                 "seekTime": time,
                                 "target": self.reactTag as Any])
-@@ -1198,6 +1332,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1198,6 +1383,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
      func createPlayerViewController(player: AVPlayer) -> RCTVideoPlayerViewController {
          let viewController = RCTVideoPlayerViewController()
          viewController.showsPlaybackControls = self._controls
@@ -529,7 +619,18 @@ index 5f2f5f6..75b295a 100644
          #if !os(tvOS)
              viewController.updatesNowPlayingInfoCenter = false
          #endif
-@@ -1494,8 +1634,194 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1431,6 +1622,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+     // MARK: - Lifecycle
+ 
+     override func removeFromSuperview() {
++        #if os(tvOS)
++            cancelArtworkLoads()
++            _vp9DataMasterCache = nil
++        #endif
+         self._player?.replaceCurrentItem(with: nil)
+         if let player = _player {
+             player.pause()
+@@ -1494,8 +1689,209 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
      func handleTimeUpdate(time _: CMTime) {
          sendProgressUpdate()
@@ -539,6 +640,14 @@ index 5f2f5f6..75b295a 100644
      }
  
 +    #if os(tvOS)
++        private func cancelArtworkLoads() {
++            _chapterArtworkGeneration &+= 1
++            _chapterArtworkTask?.cancel()
++            _chapterArtworkTask = nil
++            _customArtworkTask?.cancel()
++            _customArtworkTask = nil
++        }
++
 +        private func writeHDRPlaybackStatusIfReady() {
 +        guard !_didWriteHDRPlaybackStatus,
 +              let player = _player,
@@ -554,8 +663,15 @@ index 5f2f5f6..75b295a 100644
 +        }
 +
 +        private var vp9DataMaster: (manifest: String, hasProfile2: Bool?, extendedCodec: Bool?, rangeCode: String?, sourceKind: String)? {
-+            guard let uri = _source?.uri,
-+                  uri.lowercased().hasPrefix("data:application/vnd.apple.mpegurl,"),
++            guard let uri = _source?.uri else { return nil }
++            if let cached = _vp9DataMasterCache, cached.uri == uri { return cached.value }
++            let value = parseVp9DataMaster(uri: uri)
++            _vp9DataMasterCache = (uri, value)
++            return value
++        }
++
++        private func parseVp9DataMaster(uri: String) -> (manifest: String, hasProfile2: Bool?, extendedCodec: Bool?, rangeCode: String?, sourceKind: String)? {
++            guard uri.lowercased().hasPrefix("data:application/vnd.apple.mpegurl,"),
 +                  let comma = uri.firstIndex(of: ",")
 +            else { return nil }
 +            let encodedMaster = String(uri[uri.index(after: comma)...])
@@ -724,7 +840,7 @@ index 5f2f5f6..75b295a 100644
      func handleReadyForDisplay(changeObject _: Any, change _: NSKeyValueObservedChange<Bool>) {
          if _isBuffering {
              _isBuffering = false
-@@ -1526,12 +1852,22 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1526,12 +1922,22 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
      }
  
      /// Handle player item status change.
@@ -748,7 +864,7 @@ index 5f2f5f6..75b295a 100644
              handleReadyToPlay()
          } else if _playerItem.status == .failed {
              handlePlaybackFailed()
-@@ -1555,6 +1891,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1555,6 +1961,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
          guard let _playerItem else { return }
          guard let source = _source else { return }
          Task {
@@ -761,7 +877,7 @@ index 5f2f5f6..75b295a 100644
              if self._pendingSeek {
                  self.setSeek(NSNumber(value: self._pendingSeekTime), NSNumber(value: 100))
                  self._pendingSeek = false
-@@ -1625,6 +1967,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1625,6 +2037,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
          }
  
          guard let _playerItem else { return }
@@ -772,7 +888,7 @@ index 5f2f5f6..75b295a 100644
          onVideoError?(
              [
                  "error": [
-@@ -1644,6 +1990,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1644,6 +2060,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
      func handlePlaybackBufferKeyEmpty(playerItem _: AVPlayerItem, change: NSKeyValueObservedChange<Bool>) {
          if !_isBuffering && change.newValue == true {
              _isBuffering = true
@@ -782,7 +898,7 @@ index 5f2f5f6..75b295a 100644
          }
      }
  
-@@ -1651,6 +2000,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1651,6 +2070,9 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
      func handlePlaybackLikelyToKeepUp(playerItem _: AVPlayerItem, change _: NSKeyValueObservedChange<Bool>) {
          if _isBuffering {
              _isBuffering = false
@@ -792,7 +908,7 @@ index 5f2f5f6..75b295a 100644
          }
      }
  
-@@ -1658,6 +2010,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1658,6 +2080,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
          if player.timeControlStatus == change.oldValue && change.oldValue != nil {
              return
          }
@@ -805,7 +921,7 @@ index 5f2f5f6..75b295a 100644
          guard [.paused, .playing].contains(player.timeControlStatus) else {
              return
          }
-@@ -1744,9 +2102,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1744,9 +2172,12 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
  
      @objc
      func handleDidFailToFinishPlaying(notification: NSNotification!) {
@@ -820,7 +936,7 @@ index 5f2f5f6..75b295a 100644
          onVideoError?(
              [
                  "error": [
-@@ -1804,10 +2165,87 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -1804,10 +2235,87 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
          guard let lastEvent = accessLog.events.last else { return }
          if lastEvent.indicatedBitrate != _lastBitrate {
              _lastBitrate = lastEvent.indicatedBitrate
@@ -909,7 +1025,7 @@ index 5f2f5f6..75b295a 100644
      func handleTracksChange(playerItem _: AVPlayerItem, change _: NSKeyValueObservedChange<[AVPlayerItemTrack]>) {
          guard let source = _source else { return }
          if onTextTracks != nil {
-@@ -2013,6 +2451,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
+@@ -2013,6 +2521,10 @@ class RCTVideo: UIView, RCTVideoPlayerViewControllerDelegate, RCTPlayerObserverH
              }
  
              _playerItem = playerItem

@@ -1,5 +1,5 @@
 import {useIsFocused} from "@react-navigation/native";
-import React, {useEffect, useMemo, useRef, useState} from "react";
+import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -44,7 +44,7 @@ interface Props {
    * Reports that this source does not work, as an error or a stall.
    * The ladder decides what follows from it.
    */
-  onPlaybackFailure?: (reason: string) => void;
+  onPlaybackFailure?: (reason: string, attemptKey?: string) => void;
   onPlaybackActive?: (active: boolean) => void;
   onPlaybackAdvanced?: () => void;
   playbackAttemptKey?: string;
@@ -106,6 +106,29 @@ export default function VideoComponent({
 }: Props) {
   const playerRef = useRef<VideoRef>(undefined);
   const [loading, setLoading] = useState(true);
+  // Metadata is fixed for this keyed source so late detail updates cannot
+  // replace the active native item or reset its resume position.
+  const sourceMetadataRef = useRef({
+    uri: url,
+    metadata: {
+      title: videoInfo?.title,
+      subtitle: videoInfo?.author?.name,
+      description: videoInfo?.description,
+      imageUri: videoInfo?.thumbnailImage?.url,
+    },
+  });
+  if (sourceMetadataRef.current.uri !== url) {
+    sourceMetadataRef.current = {
+      uri: url,
+      metadata: {
+        title: videoInfo?.title,
+        subtitle: videoInfo?.author?.name,
+        description: videoInfo?.description,
+        imageUri: videoInfo?.thumbnailImage?.url,
+      },
+    };
+  }
+  const sourceMetadata = sourceMetadataRef.current.metadata;
   const sourceKey = useMemo(
     () =>
       JSON.stringify([
@@ -117,27 +140,14 @@ export default function VideoComponent({
   const source = useMemo(
     () => ({
       uri: url,
-      metadata: {
-        title: videoInfo?.title,
-        subtitle: videoInfo?.author?.name,
-        description: videoInfo?.description,
-        imageUri: videoInfo?.thumbnailImage?.url,
-      },
+      metadata: sourceMetadata,
       ...(startPositionAtSource &&
       startPositionSeconds !== undefined &&
       startPositionSeconds > 0
         ? {startPosition: startPositionSeconds * 1000}
         : {}),
     }),
-    [
-      startPositionAtSource,
-      startPositionSeconds,
-      url,
-      videoInfo?.author?.name,
-      videoInfo?.description,
-      videoInfo?.thumbnailImage?.url,
-      videoInfo?.title,
-    ],
+    [startPositionAtSource, startPositionSeconds, sourceMetadata, url],
   );
 
   useEffect(() => {
@@ -150,11 +160,15 @@ export default function VideoComponent({
     }
   }, [seekTo]);
   const isFocused = useIsFocused();
+  const reportFailure = useCallback(
+    (reason: string) => onPlaybackFailure?.(reason, playbackAttemptKey),
+    [onPlaybackFailure, playbackAttemptKey],
+  );
 
   const watchdog = usePlaybackWatchdog({
     sourceKey,
     paused: paused ?? !isFocused,
-    onFailure: onPlaybackFailure,
+    onFailure: reportFailure,
     onActive: onPlaybackActive,
     onAdvance: onPlaybackAdvanced,
     timeoutMs: startupTimeoutMs,

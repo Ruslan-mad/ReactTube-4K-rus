@@ -21,6 +21,7 @@ import {spacing, useAppTheme} from "@/ui/theme";
 interface TVRailItemProps {
   destination: TVRailDestination;
   selected: boolean;
+  focusable: boolean;
   focused: boolean;
   railWidth: SharedValue<number>;
   onFocus: () => void;
@@ -36,7 +37,16 @@ interface TVRailItemProps {
  */
 export const TVRailItem = forwardRef<PressableInstance, TVRailItemProps>(
   (
-    {destination, selected, focused, railWidth, onFocus, onBlur, onPress},
+    {
+      destination,
+      selected,
+      focusable,
+      focused,
+      railWidth,
+      onFocus,
+      onBlur,
+      onPress,
+    },
     ref,
   ) => {
     const {theme} = useAppTheme();
@@ -57,6 +67,7 @@ export const TVRailItem = forwardRef<PressableInstance, TVRailItemProps>(
         accessibilityLabel={label}
         accessibilityRole={"tab"}
         accessibilityState={{selected}}
+        focusable={focusable}
         onBlur={onBlur}
         onFocus={onFocus}
         onPress={onPress}

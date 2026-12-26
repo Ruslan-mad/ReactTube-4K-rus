@@ -1,4 +1,10 @@
-import React, {createContext, useCallback, useContext, useState} from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+} from "react";
 import {createMMKV} from "react-native-mmkv";
 
 import {migrateUILanguageSettings} from "@/localization/core";
@@ -107,17 +113,25 @@ function getSettingsForAppStart(): AppSettings {
   return migrated;
 }
 
-function setSettings(settings: Partial<AppSettings>) {
+function setSettings(settings: Partial<AppSettings>): AppSettings | undefined {
   // if (Platform.OS === "android") {
   //   return;
   // }
 
-  const curSettings = getSettings();
+  const curSettings = getSettings() ?? {};
   const newValue: AppSettings = {
     ...curSettings,
     ...settings,
   };
+  const keys = Object.keys(newValue) as (keyof AppSettings)[];
+  if (
+    keys.length === Object.keys(curSettings).length &&
+    keys.every(key => Object.is(newValue[key], curSettings[key]))
+  ) {
+    return undefined;
+  }
   storage.set(settingsKey, JSON.stringify(newValue));
+  return newValue;
 }
 
 interface Props {
@@ -130,17 +144,14 @@ export default function AppDataContextProvider({children}: Props) {
   );
 
   const updateSettings = useCallback((data: Partial<AppSettings>) => {
-    setSettings(data);
-    const update = getSettings();
-    if (update) {
-      setSettingState(update);
-    }
+    const update = setSettings(data);
+    if (update) setSettingState(update);
   }, []);
 
-  const value: AppDataContext = {
-    appSettings: settings,
-    updateSettings,
-  };
+  const value = useMemo(
+    () => ({appSettings: settings, updateSettings}),
+    [settings, updateSettings],
+  );
 
   console.log("App Data rerender!");
 

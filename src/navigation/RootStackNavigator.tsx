@@ -11,7 +11,10 @@ import SettingsNavigator, {SettingsStackParamList} from "./SettingsNavigator";
 import {VideoMenuScreen} from "@/components/general/VideoMenu";
 import {PlaylistManagerContextMenu} from "@/components/playlists/tv/PlaylistManagerContextMenu";
 import {HistoryScreen} from "@/components/screens/phone/HistoryScreen";
-import {VideoSidePanelScreen} from "@/components/video/tv/VideoSidePanelScreen";
+import {
+  VideoCommentRepliesScreen,
+  VideoSidePanelScreen,
+} from "@/components/video/tv/VideoSidePanelScreen";
 import {VideoPlayerLanguage} from "@/components/video/videoPlayer/settings/VideoPlayerLanguage";
 import {VideoPlayerQuality} from "@/components/video/videoPlayer/settings/VideoPlayerQuality";
 import {VideoPlayerResolution} from "@/components/video/videoPlayer/settings/VideoPlayerResolution";
@@ -71,6 +74,7 @@ export type RootStackParamList = {
   PlaylistManagerContextMenu: {videoId: string};
   VideoPlayerSettings: undefined;
   VideoPlayerInfo: undefined;
+  VideoCommentReplies: {sessionKey: number; panelKey: string};
   VideoPlayerPlaySpeed: undefined;
   VideoPlayerLanguage: undefined;
   VideoPlayerResolution: undefined;
@@ -179,6 +183,11 @@ export default function RootStackNavigator() {
                 name={"VideoPlayerInfo"}
                 component={VideoSidePanelScreen}
                 options={{presentation: "transparentModal"}}
+              />
+              <Stack.Screen
+                name={"VideoCommentReplies"}
+                component={VideoCommentRepliesScreen}
+                options={{presentation: "transparentModal", animation: "none"}}
               />
               <Stack.Screen
                 name={"VideoPlayerPlaySpeed"}

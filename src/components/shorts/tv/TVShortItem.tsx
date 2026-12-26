@@ -57,6 +57,7 @@ interface Props {
   entrance: ShortEntrance;
   paused: boolean;
   onTogglePause: () => void;
+  onFirstPlayback?: () => void;
   focusSlot: ShortFocusSlot;
   onFocusSlot: (slot: ShortFocusSlot) => void;
   hasPrevious: boolean;
@@ -91,6 +92,7 @@ export function TVShortItem({
   entrance,
   paused,
   onTogglePause,
+  onFirstPlayback,
   focusSlot,
   onFocusSlot,
   hasPrevious,
@@ -208,6 +210,11 @@ export function TVShortItem({
           t("video.unavailable.message"))
       : undefined;
 
+  useEffect(() => {
+    // An exhausted source must not hold back the rest of the queue.
+    if (active && unavailableReason) onFirstPlayback?.();
+  }, [active, onFirstPlayback, unavailableReason]);
+
   const slotProps = (slot: ShortFocusSlot) => ({
     hasTVPreferredFocus: focusSlot === slot,
     onFocus: () => onFocusSlot(slot),
@@ -276,6 +283,7 @@ export function TVShortItem({
                   onProgress={data => {
                     if (!active) return;
                     reportProgress(data.currentTime);
+                    if (data.currentTime > 0 && !paused) onFirstPlayback?.();
                     trackWatchProgress(data.currentTime);
                     const duration =
                       data.seekableDuration || YTVideoInfo.durationSeconds;
@@ -352,13 +360,13 @@ export function TVShortItem({
           <NavigationHint
             accessibilityLabel={t("shorts.previous")}
             icon={"keyboard-arrow-up"}
-            placement="top"
+            placement={"top"}
             visible={hasPrevious}
           />
           <NavigationHint
             accessibilityLabel={t("shorts.next")}
             icon={"keyboard-arrow-down"}
-            placement="bottom"
+            placement={"bottom"}
             visible={hasNext}
           />
         </View>
@@ -484,8 +492,11 @@ function NavigationHint({
     <View
       accessibilityElementsHidden={!visible}
       accessibilityLabel={accessibilityLabel}
-      style={[styles.hint, placement === "top" ? styles.hintTop : styles.hintBottom]}
-      pointerEvents="none">
+      style={[
+        styles.hint,
+        placement === "top" ? styles.hintTop : styles.hintBottom,
+      ]}
+      pointerEvents={"none"}>
       {visible ? (
         <MaterialIcons color={darkColors.textSecondary} name={icon} size={48} />
       ) : null}

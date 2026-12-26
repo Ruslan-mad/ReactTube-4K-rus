@@ -70,9 +70,16 @@ public class MediaServerModule: Module {
         "code", "requestedTier", "selectedTier", "width", "height", "codec",
         "variantCount", "httpStatus", "hasHls", "canGenerateHls", "tvGateEnabled",
         "decoderAvailable", "failureClass", "attemptCodes", "signedInAttemptCodes", "updatedAt",
-        "client", "signedIn", "adaptiveFormats", "videoRange", "hdr"
+        "client", "signedIn", "adaptiveFormats", "videoRange", "hdr", "prepMs"
       ]
       guard object.keys.allSatisfy({ allowedKeys.contains($0) }) else { return false }
+      if let prepValue = object["prepMs"] {
+        guard let prepNumber = prepValue as? NSNumber,
+              CFGetTypeID(prepNumber) != CFBooleanGetTypeID(),
+              let prepMs = Int(exactly: prepNumber.doubleValue),
+              prepMs >= 0
+        else { return false }
+      }
       if let codec = object["codec"] as? String, codec.utf8.count > 64 { return false }
       let attemptCodes: Set<String> = ["LOGIN_REQUIRED", "UNPLAYABLE", "ERROR", "OK", "other"]
       for key in ["attemptCodes", "signedInAttemptCodes"] {

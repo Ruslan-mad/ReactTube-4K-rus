@@ -8,8 +8,9 @@ import React, {
 } from "react";
 
 import type {VideoSidePanelTab} from "@/components/video/tv/VideoSidePanel";
-import type {ElementData} from "@/extraction/Types";
+import type {ElementData, YTComment} from "@/extraction/Types";
 import type {VideoDetailViewModel} from "@/ui/patterns";
+import {createCommentReplySelection} from "@/ui/patterns/commentRepliesNavigation";
 
 export interface VideoSidePanelData {
   videoId: string;
@@ -20,6 +21,7 @@ export interface VideoSidePanelData {
 }
 
 interface VideoSidePanelContextValue {
+  replySelection: ReturnType<typeof createCommentReplySelection<YTComment>>;
   data?: VideoSidePanelData;
   clear: (expected: VideoSidePanelData) => void;
   prepare: (data: VideoSidePanelData) => void;
@@ -37,6 +39,9 @@ interface VideoSidePanelProviderProps {
 export function VideoSidePanelProvider({
   children,
 }: VideoSidePanelProviderProps) {
+  const [replySelection] = useState(() =>
+    createCommentReplySelection<YTComment>(),
+  );
   const [data, setData] = useState<VideoSidePanelData>();
   const clear = useCallback((expected: VideoSidePanelData) => {
     setData(current => (current !== expected ? current : undefined));
@@ -44,7 +49,10 @@ export function VideoSidePanelProvider({
   const prepare = useCallback((nextData: VideoSidePanelData) => {
     setData(nextData);
   }, []);
-  const value = useMemo(() => ({data, clear, prepare}), [clear, data, prepare]);
+  const value = useMemo(
+    () => ({data, clear, prepare, replySelection}),
+    [clear, data, prepare, replySelection],
+  );
 
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

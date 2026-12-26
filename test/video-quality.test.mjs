@@ -28,15 +28,15 @@ import {pickVlcFormats} from "../src/utils/VlcPlayback.ts";
 
 const MASTER = [
   "#EXTM3U",
-  "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Deutsch\",URI=\"audio-de.m3u8\"",
-  "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"English\",URI=\"subs-en.m3u8\"",
-  "#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,AUDIO=\"a\"",
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Deutsch",URI="audio-de.m3u8"',
+  '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English",URI="subs-en.m3u8"',
+  '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,AUDIO="a"',
   "video-1080.m3u8",
-  "#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1280x720,AUDIO=\"a\"",
+  '#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1280x720,AUDIO="a"',
   "video-720.m3u8",
-  "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360,AUDIO=\"a\"",
+  '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360,AUDIO="a"',
   "video-360.m3u8",
-  "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=200000,RESOLUTION=640x360,URI=\"iframes.m3u8\"",
+  '#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=200000,RESOLUTION=640x360,URI="iframes.m3u8"',
 ].join("\n");
 
 test("stored quality falls back to automatic", () => {
@@ -105,15 +105,15 @@ test("leaves a master without resolutions unchanged", () => {
 test("VP9 HLS selection requires an explicit SDR CODECS entry and removes other codecs", async () => {
   const master = [
     "#EXTM3U",
-    "#EXT-X-STREAM-INF:CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1920x1080",
+    '#EXT-X-STREAM-INF:CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080',
     "avc-1080.m3u8",
-    "#EXT-X-STREAM-INF:CODECS=\"av01.0.13M.08\",RESOLUTION=3840x2160",
+    '#EXT-X-STREAM-INF:CODECS="av01.0.13M.08",RESOLUTION=3840x2160',
     "av1-2160.m3u8",
-    "#EXT-X-STREAM-INF:CODECS=\"vp09.02.50.10\",RESOLUTION=3840x2160",
+    '#EXT-X-STREAM-INF:CODECS="vp09.02.50.10",RESOLUTION=3840x2160',
     "vp9-hdr-2160.m3u8",
-    "#EXT-X-STREAM-INF:CODECS=\"vp09.00.50.08\",RESOLUTION=3840x2160",
+    '#EXT-X-STREAM-INF:CODECS="vp09.00.50.08",RESOLUTION=3840x2160',
     "vp9-sdr-2160.m3u8",
-    "#EXT-X-STREAM-INF:CODECS=\"vp09.00.40.08\",RESOLUTION=2560x1440",
+    '#EXT-X-STREAM-INF:CODECS="vp09.00.40.08",RESOLUTION=2560x1440',
     "vp9-sdr-1440.m3u8",
   ].join("\n");
   const originalFetch = globalThis.fetch;
@@ -148,7 +148,7 @@ test("fixed 1440 does not choose 2160 and unlabelled or direct playlists are not
       new globalThis.Response(
         [
           "#EXTM3U",
-          "#EXT-X-STREAM-INF:CODECS=\"vp09.00.50.08\",RESOLUTION=3840x2160",
+          '#EXT-X-STREAM-INF:CODECS="vp09.00.50.08",RESOLUTION=3840x2160',
           "vp9-2160.m3u8",
         ].join("\n"),
         {status: 200},
@@ -193,15 +193,15 @@ test("HDR selection needs ten-bit VP9 profile 2 and a compatible range tag", asy
   const master = [
     "#EXTM3U",
     '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",NAME="English",URI="audio.m3u8"',
-    "#EXT-X-STREAM-INF:BANDWIDTH=20000000,RESOLUTION=3840x2160,CODECS=\"vp09.00.51.08,mp4a.40.2\",VIDEO-RANGE=SDR",
+    '#EXT-X-STREAM-INF:BANDWIDTH=20000000,RESOLUTION=3840x2160,CODECS="vp09.00.51.08,mp4a.40.2",VIDEO-RANGE=SDR',
     "sdr-2160.m3u8",
-    "#EXT-X-STREAM-INF:BANDWIDTH=21000000,RESOLUTION=3840x2160,CODECS=\"vp09.02.51.10.01.09.16.09.00,mp4a.40.2\",VIDEO-RANGE=PQ,AUDIO=\"234\"",
+    '#EXT-X-STREAM-INF:BANDWIDTH=21000000,RESOLUTION=3840x2160,FRAME-RATE=60.000,CODECS="vp09.02.51.10.01.09.16.09.00,mp4a.40.2",VIDEO-RANGE=PQ,AUDIO="234"',
     "hdr-pq-2160.m3u8",
-    "#EXT-X-STREAM-INF:BANDWIDTH=19000000,RESOLUTION=3840x2160,CODECS=\"vp09.02.51.12.01.09.16.09.00,mp4a.40.2\",VIDEO-RANGE=PQ",
+    '#EXT-X-STREAM-INF:BANDWIDTH=19000000,RESOLUTION=3840x2160,CODECS="vp09.02.51.12.01.09.16.09.00,mp4a.40.2",VIDEO-RANGE=PQ',
     "hdr-wrong-depth-2160.m3u8",
-    "#EXT-X-STREAM-INF:BANDWIDTH=15000000,RESOLUTION=2560x1440,CODECS=\"vp09.02.51.10.01.09.18.09.00,mp4a.40.2\",VIDEO-RANGE=HLG",
+    '#EXT-X-STREAM-INF:BANDWIDTH=15000000,RESOLUTION=2560x1440,CODECS="vp09.02.51.10.01.09.18.09.00,mp4a.40.2",VIDEO-RANGE=HLG',
     "hdr-hlg-1440.m3u8",
-    "#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",VIDEO-RANGE=SDR",
+    '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",VIDEO-RANGE=SDR',
     "avc-1080.m3u8",
   ].join("\n");
   const originalFetch = globalThis.fetch;
@@ -224,9 +224,7 @@ test("HDR selection needs ten-bit VP9 profile 2 and a compatible range tag", asy
     assert.equal(result.hdrRetry?.videoRange, "PQ");
     assert.equal(result.hdrRetry?.codecs, undefined);
     const hdrText = decodeURIComponent(result.hdr.uri.split(",").at(-1));
-    const retryText = decodeURIComponent(
-      result.hdrRetry.uri.split(",").at(-1),
-    );
+    const retryText = decodeURIComponent(result.hdrRetry.uri.split(",").at(-1));
     const originalTag = hdrText
       .split(/\r?\n/)
       .find(line => line.startsWith("#EXT-X-STREAM-INF:"));
@@ -243,8 +241,12 @@ test("HDR selection needs ten-bit VP9 profile 2 and a compatible range tag", asy
       hdrText.split(/\r?\n/).filter(line => line.startsWith("#EXT-X-MEDIA:")),
     );
     assert.deepEqual(
-      retryText.split(/\r?\n/).filter(line => line.trim() && !line.startsWith("#")),
-      hdrText.split(/\r?\n/).filter(line => line.trim() && !line.startsWith("#")),
+      retryText
+        .split(/\r?\n/)
+        .filter(line => line.trim() && !line.startsWith("#")),
+      hdrText
+        .split(/\r?\n/)
+        .filter(line => line.trim() && !line.startsWith("#")),
     );
     assert.equal(result.vp9?.tier, 2160);
     assert.equal(result.vp9?.videoRange, "SDR");
@@ -261,12 +263,14 @@ test("HDR below the best SDR tier does not reduce the 4K SDR choice", async () =
     {
       hdrHeight: 1080,
       hdrSize: "1920x1080",
-      hdrLine: "#EXT-X-STREAM-INF:CODECS=\"vp09.02.51.10.01.09.16.09.00,mp4a.40.2\",RESOLUTION=1920x1080,VIDEO-RANGE=PQ",
+      hdrLine:
+        '#EXT-X-STREAM-INF:CODECS="vp09.02.51.10.01.09.16.09.00,mp4a.40.2",RESOLUTION=1920x1080,VIDEO-RANGE=PQ',
     },
     {
       hdrHeight: 1440,
       hdrSize: "2560x1440",
-      hdrLine: "#EXT-X-STREAM-INF:CODECS=\"vp09.02.51.10.01.09.18.09.00,mp4a.40.2\",RESOLUTION=2560x1440,VIDEO-RANGE=HLG",
+      hdrLine:
+        '#EXT-X-STREAM-INF:CODECS="vp09.02.51.10.01.09.18.09.00,mp4a.40.2",RESOLUTION=2560x1440,VIDEO-RANGE=HLG',
     },
   ];
   const originalFetch = globalThis.fetch;
@@ -274,7 +278,7 @@ test("HDR below the best SDR tier does not reduce the 4K SDR choice", async () =
     for (const candidate of cases) {
       const master = [
         "#EXTM3U",
-        "#EXT-X-STREAM-INF:CODECS=\"vp09.00.51.08,mp4a.40.2\",RESOLUTION=3840x2160,VIDEO-RANGE=SDR",
+        '#EXT-X-STREAM-INF:CODECS="vp09.00.51.08,mp4a.40.2",RESOLUTION=3840x2160,VIDEO-RANGE=SDR',
         "sdr-2160.m3u8",
         candidate.hdrLine,
         `hdr-${candidate.hdrHeight}.m3u8`,
@@ -299,9 +303,9 @@ test("HDR below the best SDR tier does not reduce the 4K SDR choice", async () =
 test("the 1440 tier can select matched HDR and SDR fallbacks", async () => {
   const master = [
     "#EXTM3U",
-    "#EXT-X-STREAM-INF:CODECS=\"vp09.00.40.08,mp4a.40.2\",RESOLUTION=2560x1440,VIDEO-RANGE=SDR",
+    '#EXT-X-STREAM-INF:CODECS="vp09.00.40.08,mp4a.40.2",RESOLUTION=2560x1440,VIDEO-RANGE=SDR',
     "sdr-1440.m3u8",
-    "#EXT-X-STREAM-INF:CODECS=\"vp09.02.51.10.01.09.18.09.00,mp4a.40.2\",RESOLUTION=2560x1440,VIDEO-RANGE=HLG",
+    '#EXT-X-STREAM-INF:CODECS="vp09.02.51.10.01.09.18.09.00,mp4a.40.2",RESOLUTION=2560x1440,VIDEO-RANGE=HLG',
     "hdr-1440.m3u8",
   ].join("\n");
   const originalFetch = globalThis.fetch;
@@ -326,13 +330,13 @@ test("the 1440 tier can select matched HDR and SDR fallbacks", async () => {
 test("Shorts HLS filtering removes HDR while preserving SDR and AVC variants", async () => {
   const master = [
     "#EXTM3U",
-    "#EXT-X-STREAM-INF:CODECS=\"vp09.00.51.08,mp4a.40.2\",RESOLUTION=3840x2160,VIDEO-RANGE=SDR",
+    '#EXT-X-STREAM-INF:CODECS="vp09.00.51.08,mp4a.40.2",RESOLUTION=3840x2160,VIDEO-RANGE=SDR',
     "sdr-2160.m3u8",
-    "#EXT-X-STREAM-INF:CODECS=\"vp09.02.51.10.01.09.16.09.00,mp4a.40.2\",RESOLUTION=3840x2160,VIDEO-RANGE=PQ",
+    '#EXT-X-STREAM-INF:CODECS="vp09.02.51.10.01.09.16.09.00,mp4a.40.2",RESOLUTION=3840x2160,VIDEO-RANGE=PQ',
     "hdr-pq-2160.m3u8",
-    "#EXT-X-STREAM-INF:CODECS=\"av01.0.13M.10.0.110.09.16.09.00,mp4a.40.2\",RESOLUTION=3840x2160,VIDEO-RANGE=HLG",
+    '#EXT-X-STREAM-INF:CODECS="av01.0.13M.10.0.110.09.16.09.00,mp4a.40.2",RESOLUTION=3840x2160,VIDEO-RANGE=HLG',
     "hdr-av1-2160.m3u8",
-    "#EXT-X-STREAM-INF:CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1920x1080,VIDEO-RANGE=SDR",
+    '#EXT-X-STREAM-INF:CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080,VIDEO-RANGE=SDR',
     "avc-1080.m3u8",
   ].join("\n");
   const filtered = stripHdrVariantsFromHlsMaster(master);
@@ -340,12 +344,12 @@ test("Shorts HLS filtering removes HDR while preserving SDR and AVC variants", a
   assert.match(filtered, /avc-1080\.m3u8/);
   assert.doesNotMatch(filtered, /hdr-pq-2160|hdr-av1-2160/);
   assert.equal(
-    isHdrVideoFormat({mime_type: "video/webm; codecs=\"vp9.2\""}),
+    isHdrVideoFormat({mime_type: 'video/webm; codecs="vp9.2"'}),
     true,
   );
   assert.equal(
     isHdrVideoFormat({
-      mime_type: "video/webm; codecs=\"vp9\"",
+      mime_type: 'video/webm; codecs="vp9"',
       color_info: {transfer_characteristics: "SMPTEST2084"},
     }),
     true,
@@ -367,9 +371,9 @@ test("Shorts HLS filtering removes HDR while preserving SDR and AVC variants", a
 test("Shorts cap portrait video at its YouTube tier and leave audio renditions", () => {
   const master = [
     "#EXTM3U",
-    "#EXT-X-STREAM-INF:CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1080x1920,VIDEO-RANGE=SDR",
+    '#EXT-X-STREAM-INF:CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1080x1920,VIDEO-RANGE=SDR',
     "portrait-1080.m3u8",
-    "#EXT-X-STREAM-INF:CODECS=\"avc1.640033,mp4a.40.2\",RESOLUTION=1440x2560,VIDEO-RANGE=SDR",
+    '#EXT-X-STREAM-INF:CODECS="avc1.640033,mp4a.40.2",RESOLUTION=1440x2560,VIDEO-RANGE=SDR',
     "portrait-1440.m3u8",
   ].join("\n");
   const pinned = pinHlsMasterToQuality(master, 1080, {
@@ -381,12 +385,15 @@ test("Shorts cap portrait video at its YouTube tier and leave audio renditions",
   assert.match(pinned.master, /portrait-1080\.m3u8/);
   assert.doesNotMatch(pinned.master, /portrait-1440\.m3u8/);
   assert.equal(
-    shouldExcludeVideoFormatForShorts({
-      has_video: true,
-      width: 1080,
-      height: 1920,
-      mime_type: 'video/mp4; codecs="avc1.640028"',
-    }, 1080),
+    shouldExcludeVideoFormatForShorts(
+      {
+        has_video: true,
+        width: 1080,
+        height: 1920,
+        mime_type: 'video/mp4; codecs="avc1.640028"',
+      },
+      1080,
+    ),
     false,
   );
   assert.equal(
@@ -394,7 +401,10 @@ test("Shorts cap portrait video at its YouTube tier and leave audio renditions",
     false,
   );
   assert.equal(
-    shouldExcludeVideoFormatForShorts({has_video: true, width: 3840, height: 2160}, 1080),
+    shouldExcludeVideoFormatForShorts(
+      {has_video: true, width: 3840, height: 2160},
+      1080,
+    ),
     true,
   );
 });
@@ -402,7 +412,7 @@ test("Shorts cap portrait video at its YouTube tier and leave audio renditions",
 test("a Shorts HLS master with only variants above 1080 cannot pass unfiltered", () => {
   const master = [
     "#EXTM3U",
-    "#EXT-X-STREAM-INF:CODECS=\"avc1.640033,mp4a.40.2\",RESOLUTION=2560x1440,VIDEO-RANGE=SDR",
+    '#EXT-X-STREAM-INF:CODECS="avc1.640033,mp4a.40.2",RESOLUTION=2560x1440,VIDEO-RANGE=SDR',
     "sdr-1440.m3u8",
   ].join("\n");
   const pinned = pinHlsMasterToQuality(master, 1080, {
@@ -418,7 +428,7 @@ test("HDR filtering fails closed when the master has no safe renditions", async 
     new globalThis.Response(
       [
         "#EXTM3U",
-        "#EXT-X-STREAM-INF:CODECS=\"vp09.02.51.10.01.09.16.09.00,mp4a.40.2\",RESOLUTION=3840x2160,VIDEO-RANGE=PQ",
+        '#EXT-X-STREAM-INF:CODECS="vp09.02.51.10.01.09.16.09.00,mp4a.40.2",RESOLUTION=3840x2160,VIDEO-RANGE=PQ',
         "hdr-2160.m3u8",
       ].join("\n"),
       {status: 200},
@@ -439,7 +449,7 @@ test("HDR filtering fails closed when the master has no safe renditions", async 
 test("makes relative URIs absolute for a data: master", () => {
   const master = [
     "#EXTM3U",
-    "#EXT-X-MEDIA:TYPE=AUDIO,URI=\"audio.m3u8\"",
+    '#EXT-X-MEDIA:TYPE=AUDIO,URI="audio.m3u8"',
     "#EXT-X-STREAM-INF:RESOLUTION=1920x1080",
     "sub/video.m3u8",
     "#EXT-X-STREAM-INF:RESOLUTION=1280x720",
@@ -463,7 +473,7 @@ test("caps single-format sources at the pinned tier", () => {
   const formats = [
     {
       itag: 1,
-      mime_type: "video/mp4; codecs=\"avc1.640028\"",
+      mime_type: 'video/mp4; codecs="avc1.640028"',
       has_video: true,
       has_audio: false,
       width: 1920,
@@ -472,7 +482,7 @@ test("caps single-format sources at the pinned tier", () => {
     },
     {
       itag: 2,
-      mime_type: "video/mp4; codecs=\"avc1.4d401f\"",
+      mime_type: 'video/mp4; codecs="avc1.4d401f"',
       has_video: true,
       has_audio: false,
       width: 1280,

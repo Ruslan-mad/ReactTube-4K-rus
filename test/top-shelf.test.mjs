@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   TOP_SHELF_CACHE_LIMIT,
+  areTopShelfCardsEqual,
   createTopShelfCards,
   createTopShelfSnapshot,
 } from "../src/utils/topShelfModel.ts";
@@ -44,6 +45,22 @@ test("caches only unique ordinary YouTube videos from real Home sections", () =>
   assert.equal(cards[0].id, video(0).id);
   assert.equal(new Set(cards.map(card => card.id)).size, cards.length);
   assert.ok(cards.every(card => card.type === undefined));
+});
+
+test("recognizes unchanged recommendation cards across fresh parses", () => {
+  const first = createTopShelfCards([
+    {title: "Recommended", parsedData: [video(1)]},
+  ]);
+  const repeated = createTopShelfCards([
+    {title: "Recommended", parsedData: [video(1)]},
+  ]);
+  const changed = createTopShelfCards([
+    {title: "Recommended", parsedData: [video(1, {title: "Changed title"})]},
+  ]);
+
+  assert.notEqual(first, repeated);
+  assert.equal(areTopShelfCardsEqual(first, repeated), true);
+  assert.equal(areTopShelfCardsEqual(first, changed), false);
 });
 
 test("uses recognized recommendations before movie, showcase, or premiere shelves", () => {

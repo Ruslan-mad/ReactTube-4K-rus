@@ -108,6 +108,7 @@ export function buildPlaybackLadder(
     vp9HlsUrl?: string;
     youtubeHlsUrl?: string;
     progressiveUrl?: string;
+    tvProgressiveUrl?: string;
   },
   mode: PlaybackMode = "generated",
   player: PlaybackPlayer = "native",
@@ -163,6 +164,15 @@ export function buildPlaybackLadder(
         label: describeSourceKind("youtube-vp9-hdr-hls"),
       });
     }
+  }
+
+  if (player === "native" && sources.tvProgressiveUrl) {
+    const index = candidates.findIndex(step => step.kind === "progressive");
+    candidates.splice(index < 0 ? candidates.length : index, 0, {
+      kind: "progressive",
+      uri: sources.tvProgressiveUrl,
+      label: describeSourceKind("progressive"),
+    });
   }
 
   const seen = new Set<string>();

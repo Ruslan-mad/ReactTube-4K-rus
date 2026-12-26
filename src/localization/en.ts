@@ -55,7 +55,7 @@ export const en = {
   "video.quality.vp9Fallback":
     "The selected quality is unavailable. Trying another resolution.",
   "video.quality.avc1080Fallback":
-    "High quality is unavailable in this session. Playing 1080p.",
+    "Could not load the video in 4K. Trying another resolution.",
   "settings.historyEnabled": "History enabled",
   "settings.topShelf.enabled": "Apple TV Home Screen recommendations",
   "settings.topShelf.hint":

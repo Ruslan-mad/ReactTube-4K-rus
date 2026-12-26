@@ -1,6 +1,5 @@
 import {RouteProp, useNavigation, useRoute} from "@react-navigation/native";
 import {NativeStackNavigationProp} from "@react-navigation/native-stack";
-import _ from "lodash";
 import React, {
   useCallback,
   useEffect,
@@ -22,9 +21,6 @@ import Logger from "@/utils/Logger";
 
 const LOGGER = Logger.extend("SEARCH_SCREEN");
 
-/** Time without input before the typed term is searched for. */
-const searchDebounce = 1000;
-
 export default function SearchScreen() {
   const {
     search,
@@ -43,24 +39,16 @@ export default function SearchScreen() {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
-  const debouncedSearch = useRef(
-    _.debounce((text: string) => {
-      search(text).catch(LOGGER.warn);
-    }, searchDebounce),
-  ).current;
-
   const performSearch = useCallback(
     (text?: string) => {
       const nextQuery = text ?? searchText;
-
-      debouncedSearch.cancel();
-      debouncedSearch(nextQuery);
+      search(nextQuery).catch(LOGGER.warn);
 
       if (text !== undefined) {
         setSearchText(text);
       }
     },
-    [debouncedSearch, searchText],
+    [search, searchText],
   );
 
   // Phone device specific state
@@ -158,6 +146,8 @@ export default function SearchScreen() {
         loading={loading}
         performSearch={performSearch}
         query={query}
+        searchText={searchText}
+        onSearchTextChange={setSearchText}
       />
     );
   }

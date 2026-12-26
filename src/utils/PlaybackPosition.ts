@@ -38,7 +38,8 @@ export function updatePlaybackProgress(
 
   return {
     position: currentSeconds,
-    resumeTargetReached: resumeTargetSeconds === undefined ||
+    resumeTargetReached:
+      resumeTargetSeconds === undefined ||
       currentSeconds + RESUME_TARGET_TOLERANCE_SECONDS >= resumeTargetSeconds,
   };
 }
@@ -73,8 +74,52 @@ export function clampPlaybackResumePosition(
   durationSeconds: number | undefined,
   fromCurrentPlayback = false,
 ): number | undefined {
-  if (!seconds || seconds <= 0) return undefined;
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return undefined;
   if (!durationSeconds) return seconds;
   const limit = fromCurrentPlayback ? durationSeconds : durationSeconds - 5;
   return seconds < limit ? seconds : undefined;
+}
+
+/** Only numeric endpoint offsets take priority over a card's progress estimate. */
+export function requestedPlaybackStart(
+  endpointSeconds: unknown,
+  cardSeconds?: number,
+): number | undefined {
+  const value =
+    typeof endpointSeconds === "string" &&
+    /^\d+(?:\.\d+)?$/.test(endpointSeconds)
+      ? Number(endpointSeconds)
+      : endpointSeconds;
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0)
+    return value;
+  return cardSeconds !== undefined &&
+    Number.isFinite(cardSeconds) &&
+    cardSeconds >= 0
+    ? cardSeconds
+    : undefined;
+}
+
+/** AVPlayer loads a master before react-native-video applies its precise seek. */
+export function hlsResumeUri(uri: string | undefined, seconds?: number) {
+  const prefix = "data:application/vnd.apple.mpegurl,";
+  if (
+    !seconds ||
+    !Number.isFinite(seconds) ||
+    seconds <= 0 ||
+    !uri?.startsWith(prefix)
+  )
+    return uri;
+  try {
+    const master = decodeURIComponent(uri.slice(prefix.length));
+    if (!master.startsWith("#EXTM3U") || master.includes("#EXT-X-START:"))
+      return uri;
+    const hint =
+      "#EXT-X-START:TIME-OFFSET=" + seconds.toFixed(3) + ",PRECISE=YES";
+    return (
+      prefix +
+      encodeURIComponent(master.replace(/^#EXTM3U/, "#EXTM3U\n" + hint))
+    );
+  } catch {
+    return uri;
+  }
 }

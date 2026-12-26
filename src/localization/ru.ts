@@ -57,7 +57,7 @@ export const ru: Record<TranslationKey, string> = {
   "video.quality.vp9Fallback":
     "Выбранное качество недоступно. Пробую другое разрешение.",
   "video.quality.avc1080Fallback":
-    "Высокое качество недоступно в этой сессии. Воспроизвожу 1080p.",
+    "Не удалось загрузить видео в 4К. Пробую другое разрешение.",
   "settings.historyEnabled": "История просмотров включена",
   "settings.topShelf.enabled": "Рекомендации на экране Apple TV",
   "settings.topShelf.hint":

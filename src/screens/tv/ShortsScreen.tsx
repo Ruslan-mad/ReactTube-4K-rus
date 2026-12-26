@@ -60,6 +60,12 @@ export default function ShortsScreen({route}: Props) {
   );
 
   const [index, setIndex] = useState(0);
+  // Give the first visible Short exclusive access to playback preparation.
+  // The queue itself stays navigable while the first frame is loading.
+  const [preloadNext, setPreloadNext] = useState(
+    !(Platform.OS === "ios" && Platform.isTV),
+  );
+  const allowPreload = useCallback(() => setPreloadNext(true), []);
   const [entrance, setEntrance] = useState<ShortEntrance>(0);
   const [paused, setPaused] = useState(false);
   const [focusSlot, setFocusSlot] = useState<ShortFocusSlot>("video");
@@ -72,10 +78,10 @@ export default function ShortsScreen({route}: Props) {
   }, [activeVideoId, authenticated]);
 
   useEffect(() => {
-    if (shouldPrefetchShorts(index, videoIds.length)) {
+    if (preloadNext && shouldPrefetchShorts(index, videoIds.length)) {
       fetchMore();
     }
-  }, [fetchMore, index, videoIds.length]);
+  }, [fetchMore, index, preloadNext, videoIds.length]);
 
   const step = useCallback(
     (intent: "next" | "previous") => {
@@ -83,11 +89,13 @@ export default function ShortsScreen({route}: Props) {
       if (next === index) {
         return;
       }
+      // Moving back keeps the item we just left mounted as the next one.
+      if (intent === "previous") allowPreload();
       setEntrance(intent === "next" ? 1 : -1);
       setPaused(false);
       setIndex(next);
     },
-    [index, videoIds.length],
+    [allowPreload, index, videoIds.length],
   );
 
   // Only while this screen is on top: the comments panel is a modal above it
@@ -130,7 +138,7 @@ export default function ShortsScreen({route}: Props) {
     );
   }
 
-  const shortsWindow = getShortsWindow(videoIds, index);
+  const shortsWindow = getShortsWindow(videoIds, index, preloadNext);
 
   return (
     <View style={styles.root}>
@@ -145,6 +153,9 @@ export default function ShortsScreen({route}: Props) {
           canRetryQueue={index === videoIds.length - 1 && !hasMore}
           hasPrevious={index > 0}
           onFocusSlot={setFocusSlot}
+          onFirstPlayback={
+            !preloadNext && role === "active" ? allowPreload : undefined
+          }
           onRetryQueue={retry}
           onTogglePause={() => setPaused(previous => !previous)}
           paused={paused}

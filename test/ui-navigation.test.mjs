@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import test from "node:test";
 
+import {
+  canFocusRailItem,
+  createRailFocusController,
+} from "../src/navigation/tv/tvRailFocusController.ts";
 import {
   appChromeMetrics,
   getChromeLayout,
@@ -188,4 +193,119 @@ test("resolves the focused leaf route of a nested navigation state", () => {
   );
   assert.equal(findActiveRouteName(undefined), undefined);
   assert.equal(findActiveRouteName({routes: []}), undefined);
+});
+
+test("a fresh Apple TV rail starts at Home before refs arrive, then Up selects Search immediately", () => {
+  for (const signedIn of [false, true]) {
+    const keys = getTVRailDestinations(signedIn).map(({key}) => key);
+    const visits = [];
+    const controller = createRailFocusController(key => visits.push(key));
+    assert.deepEqual(keys.slice(0, 2), ["search", "home"]);
+    const initial = keys.filter(key => canFocusRailItem(key, true));
+    assert.deepEqual(initial, ["home"]);
+    controller.focus(initial[0]);
+    assert.deepEqual(
+      keys.filter(key => canFocusRailItem(key, false)),
+      keys,
+    );
+    controller.focus(keys[0]);
+    assert.deepEqual(visits, ["home", "search"]);
+    controller.cancel();
+    assert.equal(canFocusRailItem("search", false), true);
+  }
+});
+
+test("rail focus selects immediately except for cancellable Shorts dwell", t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const selections = [];
+  const controller = createRailFocusController((key, automatic) => {
+    selections.push([key, automatic]);
+  });
+
+  controller.focus("home", {authenticated: true});
+  assert.deepEqual(selections, [["home", true]]);
+  controller.focus("search", {authenticated: true});
+  controller.focus("settings", {authenticated: true});
+  assert.deepEqual(selections.slice(-2), [
+    ["search", true],
+    ["settings", true],
+  ]);
+
+  controller.focus("shorts", {authenticated: true});
+  t.mock.timers.tick(499);
+  assert.deepEqual(selections, [
+    ["home", true],
+    ["search", true],
+    ["settings", true],
+  ]);
+  controller.blur("shorts");
+  t.mock.timers.tick(1);
+  assert.deepEqual(selections, [
+    ["home", true],
+    ["search", true],
+    ["settings", true],
+  ]);
+
+  controller.focus("shorts", {authenticated: true});
+  t.mock.timers.tick(500);
+  assert.deepEqual(selections.at(-1), ["shorts", true]);
+
+  controller.focus("shorts", {authenticated: true});
+  controller.activate("shorts");
+  t.mock.timers.tick(500);
+  assert.deepEqual(selections.at(-1), ["shorts", false]);
+  assert.equal(selections.filter(([key]) => key === "shorts").length, 2);
+
+  controller.focus("login", {authenticated: false});
+  assert.deepEqual(selections.at(-1), ["shorts", false]);
+  controller.activate("login");
+  assert.deepEqual(selections.at(-1), ["login", false]);
+
+  controller.focus("shorts", {
+    authenticated: true,
+    suppressShortsAutoFocus: true,
+  });
+  t.mock.timers.tick(500);
+  assert.deepEqual(selections.at(-1), ["login", false]);
+});
+
+test("TV destinations live in hidden lazy tabs so switching keeps each screen", () => {
+  const drawer = readFileSync(
+    "src/navigation/DrawerStackNavigator.tsx",
+    "utf8",
+  );
+  const shell = readFileSync(
+    "src/navigation/tv/TVNavigationRailShell.tsx",
+    "utf8",
+  );
+  const search = readFileSync(
+    "src/components/search/tv/SearchBarScreen.tsx",
+    "utf8",
+  );
+
+  const item = readFileSync("src/navigation/tv/TVNavigationRail.tsx", "utf8");
+  assert.match(drawer, /createBottomTabNavigator/);
+  assert.match(drawer, /initialRouteName=\{"HomeFeed"\}/);
+  assert.match(
+    shell,
+    /focusable=\{canFocusRailItem\(key, initialHomeFocus\)\}/,
+  );
+  assert.match(item, /focusable=\{focusable\}/);
+  assert.match(
+    shell,
+    /setInitialHomeFocus\(false\)[\s\S]*?!navigation\.isFocused\(\)[\s\S]*?focusController\.focus/,
+  );
+  assert.doesNotMatch(shell, /setInitialHomeFocus\(true\)/);
+  assert.match(drawer, /lazy: true/);
+  assert.match(drawer, /animation: "none"/);
+  assert.match(drawer, /tabBar=\{\(\) => null\}/);
+  assert.match(drawer, /name=\{"SearchScreen"\}/);
+  assert.match(drawer, /name=\{"SettingsScreen"\}/);
+  assert.match(drawer, /name=\{"LoginScreen"\}/);
+  assert.match(shell, /navigation\.navigate\("Home", \{screen: routeName\}\)/);
+  assert.doesNotMatch(shell, /CommonActions\.reset/);
+  assert.match(search, /shouldDeferSearchFocus/);
+  assert.match(search, /!isFocused \|\| shouldDeferSearchFocus/);
+  assert.match(shell, /setExpanded\(true\)[\s\S]*?focusController\.focus/);
+  assert.match(shell, /if \(!automatic\) collapse\(\)/);
 });

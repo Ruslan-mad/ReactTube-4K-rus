@@ -5,6 +5,8 @@ import {de} from "../src/localization/de.ts";
 import {en} from "../src/localization/en.ts";
 import {
   clampPlaybackResumePosition,
+  hlsResumeUri,
+  requestedPlaybackStart,
   playbackStartAfterReload,
   playbackStartAt,
   updatePlaybackProgress,
@@ -196,6 +198,47 @@ test("tvOS system resume uses one source start and hides the spinner after load"
   assert.match(component, /sourceKey,/);
   assert.match(component, /\{loading \? \(/);
   assert.match(screen, /startPositionAtSource=\{tvSystemPlayerResume\}/);
-  assert.match(screen, /if \(reportProgress\(data\.currentTime\)\)\s*\{\s*trackWatchProgress/);
+  assert.match(
+    screen,
+    /if \(reportProgress\(data\.currentTime\)\)\s*\{\s*trackWatchProgress/,
+  );
   assert.match(hook, /resumeTargetRef\.current/);
+});
+
+test("TV resume accepts finite saved seconds and leaves an explicit restart at zero alone", () => {
+  assert.equal(requestedPlaybackStart("601.75", 610), 601.75);
+  assert.equal(requestedPlaybackStart(0, 610), 0);
+  for (const invalid of [-1, NaN, Infinity, {}, "bad", "", undefined, null])
+    assert.equal(requestedPlaybackStart(invalid, 610.5), 610.5);
+  assert.equal(requestedPlaybackStart(undefined, Infinity), undefined);
+  assert.equal(clampPlaybackResumePosition(Infinity, undefined), undefined);
+});
+
+test("a local HLS master hints the current resume time without shifting its timeline", () => {
+  const prefix = "data:application/vnd.apple.mpegurl,";
+  const master =
+    "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=5000\nvideo.m3u8";
+  const uri = prefix + encodeURIComponent(master);
+  const resumed = hlsResumeUri(uri, 615.125);
+  assert.equal(
+    decodeURIComponent(resumed.slice(prefix.length)),
+    master.replace(
+      "#EXTM3U",
+      "#EXTM3U\n#EXT-X-START:TIME-OFFSET=615.125,PRECISE=YES",
+    ),
+  );
+  assert.equal(hlsResumeUri(resumed, 615.125), resumed);
+  assert.match(
+    decodeURIComponent(hlsResumeUri(uri, 700.5)),
+    /TIME-OFFSET=700.500/,
+  );
+  for (const invalid of [0, -1, NaN, Infinity, undefined])
+    assert.equal(hlsResumeUri(uri, invalid), uri);
+  for (const untouched of [
+    "https://example.test/video.mp4",
+    "https://example.test/master.m3u8",
+    prefix + "%",
+    undefined,
+  ])
+    assert.equal(hlsResumeUri(untouched, 10), untouched);
 });

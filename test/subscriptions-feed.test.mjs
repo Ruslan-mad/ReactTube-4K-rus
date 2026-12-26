@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import {createSingleFlightGate} from "../src/hooks/tv/singleFlightGate.ts";
 import {
   buildSubscriptionFeed,
   parseSubscriptionPublishedRange,
@@ -48,6 +49,22 @@ function page(items, receivedAt, title = "Uploads") {
 function ids(items) {
   return items.filter(item => item.type !== undefined).map(item => item.id);
 }
+
+test("subscription continuation allows one request per feed generation", () => {
+  const gate = createSingleFlightGate();
+  const oldRequest = gate.start();
+  assert.notEqual(oldRequest, undefined);
+  assert.equal(gate.start(), undefined);
+
+  gate.reset();
+  const currentRequest = gate.start();
+  assert.notEqual(currentRequest, undefined);
+  gate.finish(oldRequest);
+  assert.equal(gate.isCurrent(currentRequest), true);
+  assert.equal(gate.start(), undefined);
+  gate.finish(currentRequest);
+  assert.notEqual(gate.start(), undefined);
+});
 
 test("sorts ordinary uploads newest first across pages and removes overlaps", () => {
   const receivedAt = Date.UTC(2026, 11, 24, 12);

@@ -5,7 +5,6 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {
   ActivityIndicator,
   FlatList,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -16,9 +15,12 @@ import {
 } from "react-native";
 
 import {createCommentViewModel} from "./commentModel";
+import {
+  shouldLoadCommentRepliesPage,
+  shouldShowCommentRepliesLoading,
+} from "./commentRepliesNavigation";
 
 import type {YTComment} from "@/extraction/Types";
-import {useCommentReplies} from "@/hooks/comments/useCommentReplies";
 import {useTranslation} from "@/localization";
 import {
   AppIconButton,
@@ -28,10 +30,10 @@ import {
   Skeleton,
 } from "@/ui/components";
 import {useAppTheme} from "@/ui/theme";
-import {useTVOverscanInsets} from "@/ui/tv";
 
 const avatarSize = 36;
 const skeletonCount = 4;
+const maxAutomaticReplyPages = 3;
 
 interface CommentListProps {
   comments: YTComment[];
@@ -42,7 +44,7 @@ interface CommentListProps {
   onEndReached: () => void;
   /** Inside a bottom sheet the list has to be the sheet's own scrollable. */
   inSheet?: boolean;
-  onClosePanel?: () => void;
+  onOpenReplies?: OpenCommentReplies;
 }
 
 /**
@@ -57,7 +59,7 @@ export function CommentList({
   error,
   onRetry,
   onEndReached,
-  onClosePanel,
+  onOpenReplies,
   inSheet = false,
 }: CommentListProps) {
   const {theme} = useAppTheme();
@@ -76,7 +78,7 @@ export function CommentList({
           loading,
           loadingMore,
           onEndReached,
-          onClosePanel,
+          onOpenReplies,
           onRetry,
         }}
       />
@@ -164,127 +166,53 @@ function TVCommentList({
   error,
   onRetry,
   onEndReached,
-  onClosePanel,
+  onOpenReplies,
 }: CommentListProps) {
   const {theme} = useAppTheme();
-  const overscan = useTVOverscanInsets();
   const {t} = useTranslation();
-  const [replyParent, setReplyParent] = useState<YTComment>();
-  const focusReturnRef = useRef<React.ElementRef<typeof Pressable> | null>(
-    null,
-  );
-  const dismissRequestedRef = useRef(false);
-  const closePanelAfterRepliesRef = useRef(false);
-  const replies = useCommentReplies(replyParent?.thread, Boolean(replyParent));
-
-  const closeReplies = useCallback(() => {
-    if (dismissRequestedRef.current) return;
-    dismissRequestedRef.current = true;
-    setReplyParent(undefined);
-  }, []);
-
-  const restoreCommentFocus = useCallback(() => {
-    closeReplies();
-    if (closePanelAfterRepliesRef.current) {
-      closePanelAfterRepliesRef.current = false;
-      onClosePanel?.();
-      return;
-    }
-    requestAnimationFrame(() => {
-      focusReturnRef.current?.requestTVFocus();
-      dismissRequestedRef.current = false;
-    });
-  }, [closeReplies, onClosePanel]);
-
-  const closePanelFromReplies = useCallback(() => {
-    closePanelAfterRepliesRef.current = true;
-    closeReplies();
-  }, [closeReplies]);
-
   return (
     <View style={styles.tvRoot}>
-      <View style={styles.tvPage}>
-        {loading ? (
-          <CommentLoadingState />
-        ) : error ? (
-          <ErrorState
-            message={t("video.comments.error.message")}
-            onRetry={onRetry}
-            title={t("video.comments.error.title")}
+      {loading ? (
+        <CommentLoadingState />
+      ) : error ? (
+        <ErrorState
+          message={t("video.comments.error.message")}
+          onRetry={onRetry}
+          title={t("video.comments.error.title")}
+        />
+      ) : comments.length === 0 ? (
+        <View style={styles.empty} testID={"comment-list-empty"}>
+          <EmptyState
+            message={t("video.comments.empty.message")}
+            title={t("video.comments.empty.title")}
           />
-        ) : comments.length === 0 ? (
-          <View style={styles.empty} testID={"comment-list-empty"}>
-            <EmptyState
-              message={t("video.comments.empty.message")}
-              title={t("video.comments.empty.title")}
+        </View>
+      ) : (
+        <ScrollView
+          contentContainerStyle={{
+            padding: theme.spacing.lg,
+            gap: theme.spacing.lg,
+          }}
+          onScroll={event => {
+            const {contentOffset, contentSize, layoutMeasurement} =
+              event.nativeEvent;
+            const remaining =
+              contentSize.height - contentOffset.y - layoutMeasurement.height;
+            if (remaining < layoutMeasurement.height) onEndReached();
+          }}
+          scrollEventThrottle={64}
+          style={styles.list}
+          testID={"comment-list"}>
+          {comments.map((comment, index) => (
+            <CommentRow
+              comment={comment}
+              key={comment.id || `comment-${index}`}
+              onOpenReplies={onOpenReplies}
             />
-          </View>
-        ) : (
-          <ScrollView
-            contentContainerStyle={{
-              padding: theme.spacing.lg,
-              gap: theme.spacing.lg,
-            }}
-            onScroll={event => {
-              const {contentOffset, contentSize, layoutMeasurement} =
-                event.nativeEvent;
-              const remaining =
-                contentSize.height - contentOffset.y - layoutMeasurement.height;
-              if (remaining < layoutMeasurement.height) onEndReached();
-            }}
-            scrollEventThrottle={64}
-            style={styles.list}
-            testID={"comment-list"}>
-            {comments.map((comment, index) => (
-              <CommentRow
-                comment={comment}
-                key={comment.id || `comment-${index}`}
-                onOpenReplies={(selected, control) => {
-                  focusReturnRef.current = control;
-                  dismissRequestedRef.current = false;
-                  setReplyParent(selected);
-                }}
-              />
-            ))}
-            {loadingMore ? <CommentLoadingMore /> : null}
-          </ScrollView>
-        )}
-      </View>
-      <Modal
-        animationType={"none"}
-        onDismiss={restoreCommentFocus}
-        onRequestClose={closeReplies}
-        presentationStyle={"overFullScreen"}
-        transparent
-        visible={Boolean(replyParent)}>
-        {replyParent ? (
-          <View
-            style={[
-              styles.replyModalSurface,
-              {
-                backgroundColor: theme.colors.surface,
-                paddingTop: theme.spacing.lg + overscan.top,
-                paddingBottom: theme.spacing.lg + overscan.bottom,
-                paddingStart: theme.spacing.lg,
-                paddingEnd: theme.spacing.lg + overscan.right,
-              },
-            ]}>
-            <CommentRepliesPage
-              comments={replies.comments}
-              count={replyParent.replyCount}
-              error={replies.error}
-              hasMore={replies.hasMore}
-              loading={replies.loading}
-              loadingMore={replies.loadingMore}
-              onBack={closeReplies}
-              onClosePanel={closePanelFromReplies}
-              onEndReached={replies.fetchMore}
-              onRetry={replies.retry}
-              parent={replyParent}
-            />
-          </View>
-        ) : null}
-      </Modal>
+          ))}
+          {loadingMore ? <CommentLoadingMore /> : null}
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -339,7 +267,7 @@ interface CommentRepliesPageProps {
   onEndReached: () => void;
 }
 
-function CommentRepliesPage({
+export function CommentRepliesPage({
   parent,
   count,
   comments,
@@ -356,23 +284,26 @@ function CommentRepliesPage({
   const {t} = useTranslation();
   const [contentHeight, setContentHeight] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
+  const [autoPageLimitReached, setAutoPageLimitReached] = useState(false);
   const autoPageCount = useRef(0);
 
   useEffect(() => {
     if (
-      loading ||
-      loadingMore ||
-      error ||
-      !hasMore ||
-      comments.length === 0 ||
-      viewportHeight === 0 ||
-      contentHeight > viewportHeight + 1 ||
-      autoPageCount.current >= 3
-    ) {
+      !shouldLoadCommentRepliesPage({
+        loading,
+        loadingMore,
+        hasMore,
+        hasError: Boolean(error),
+        contentHeight,
+        viewportHeight,
+        loadedPageCount: autoPageCount.current,
+        maxAutomaticPages: maxAutomaticReplyPages,
+      })
+    )
       return;
-    }
 
     autoPageCount.current += 1;
+    setAutoPageLimitReached(autoPageCount.current >= maxAutomaticReplyPages);
     onEndReached();
   }, [
     comments.length,
@@ -385,9 +316,18 @@ function CommentRepliesPage({
     viewportHeight,
   ]);
 
+  useEffect(() => {
+    autoPageCount.current = 0;
+    setAutoPageLimitReached(false);
+  }, [parent.id]);
+
   return (
     <TVFocusGuideView
       autoFocus
+      trapFocusDown
+      trapFocusLeft
+      trapFocusRight
+      trapFocusUp
       style={[styles.tvRepliesPage, {gap: theme.spacing.md}]}
       testID={"comment-replies"}>
       <View style={[styles.replyHeader, {gap: theme.spacing.sm}]}>
@@ -420,7 +360,14 @@ function CommentRepliesPage({
       <View
         onLayout={event => setViewportHeight(event.nativeEvent.layout.height)}
         style={styles.replyContent}>
-        {loading ? (
+        {shouldShowCommentRepliesLoading({
+          loading,
+          loadingMore,
+          hasMore,
+          commentCount: comments.length,
+          automaticPageLimitReached: autoPageLimitReached,
+          hasError: Boolean(error),
+        }) ? (
           <CommentLoadingState />
         ) : error ? (
           <ErrorState
@@ -455,6 +402,7 @@ function CommentRepliesPage({
             {comments.map((comment, index) => (
               <CommentRow
                 comment={comment}
+                focusable
                 key={comment.id || `reply-${index}`}
               />
             ))}
@@ -466,15 +414,22 @@ function CommentRepliesPage({
   );
 }
 
+export type OpenCommentReplies = (
+  comment: YTComment,
+  control: React.ElementRef<typeof Pressable> | null,
+) => void;
+
 interface CommentRowProps {
   comment: YTComment;
-  onOpenReplies?: (
-    comment: YTComment,
-    control: React.ElementRef<typeof Pressable> | null,
-  ) => void;
+  focusable?: boolean;
+  onOpenReplies?: OpenCommentReplies;
 }
 
-function CommentRow({comment, onOpenReplies}: CommentRowProps) {
+function CommentRow({
+  comment,
+  focusable = true,
+  onOpenReplies,
+}: CommentRowProps) {
   const {theme} = useAppTheme();
   const {t} = useTranslation();
   const [focused, setFocused] = useState(false);
@@ -496,7 +451,7 @@ function CommentRow({comment, onOpenReplies}: CommentRowProps) {
       accessibilityLabel={model.accessibilityLabel}
       accessibilityRole={canOpenReplies ? "button" : "text"}
       collapsable={false}
-      focusable={Platform.isTV}
+      focusable={Platform.isTV && focusable}
       onBlur={() => setFocused(false)}
       onFocus={() => setFocused(true)}
       onPress={
@@ -570,17 +525,6 @@ const styles = StyleSheet.create({
   tvRoot: {
     flex: 1,
     minHeight: 0,
-  },
-  tvPage: {
-    flex: 1,
-    minHeight: 0,
-  },
-  replyModalSurface: {
-    position: "absolute",
-    top: 0,
-    end: 0,
-    bottom: 0,
-    width: "36%",
   },
   tvRepliesPage: {
     flex: 1,

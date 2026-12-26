@@ -181,3 +181,29 @@ test("a PQ no-CODECS retry keeps the same kind before the SDR fallback", () => {
     ),
   );
 });
+
+test("the native TV reserve prefers its SABR master, then its own progressive URL", () => {
+  const sources = {
+    sabrHlsUrl: "http://127.0.0.1:6789/master.m3u8",
+    tvProgressiveUrl: "https://media.example/tv",
+    progressiveUrl: "https://media.example/primary",
+  };
+  assert.deepEqual(
+    buildPlaybackLadder(sources, "sabr").map(step => step.uri),
+    [sources.sabrHlsUrl, sources.tvProgressiveUrl, sources.progressiveUrl],
+  );
+  assert.deepEqual(
+    buildPlaybackLadder(
+      {...sources, progressiveUrl: sources.tvProgressiveUrl},
+      "youtube-hls",
+    ).map(step => step.uri),
+    [sources.tvProgressiveUrl],
+  );
+  assert.equal(
+    buildPlaybackLadder(
+      {tvProgressiveUrl: sources.tvProgressiveUrl},
+      "youtube-hls",
+    )[0].uri,
+    sources.tvProgressiveUrl,
+  );
+});

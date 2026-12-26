@@ -1,6 +1,16 @@
 import {File, Paths} from "expo-file-system";
+
 import MediaServer from "../../modules/media-server";
-import type {PlaybackDiagnosticCode} from "@/utils/signedInPlayback";
+
+import type {GeneratedHlsIndexes} from "@/utils/GeneratedHlsFallback";
+import type {summarizeTvInfo} from "@/utils/PlaybackMetadata";
+import type {TvFallbackDiagnostic} from "@/utils/TvPlaybackFallback";
+import type {SabrVp9Diagnostic} from "@/utils/TvSabrVp9";
+import type {TvShortsStartup} from "@/utils/TvShortsPlayback";
+import type {
+  PlaybackAttemptDiagnostic,
+  PlaybackDiagnosticCode,
+} from "@/utils/signedInPlayback";
 
 export interface AdaptiveFormatDiagnostic {
   itag: number;
@@ -43,8 +53,10 @@ export interface Vp9HlsStatus {
     | "avc_fallback_selected";
   requestedTier?: number;
   selectedTier?: number;
-  /** Source preparation time; populated only for the TV Shorts profile. */
+  /** Source preparation time for TV playback. */
   prepMs?: number;
+  tvShortsStartup?: TvShortsStartup;
+  resumeSeconds?: number;
   width?: number;
   height?: number;
   codec?: string;
@@ -59,6 +71,14 @@ export interface Vp9HlsStatus {
   failureClass?: "login_required" | "network" | "other";
   attemptCodes?: PlaybackDiagnosticCode[];
   signedInAttemptCodes?: PlaybackDiagnosticCode[];
+  attemptFailures?: PlaybackAttemptDiagnostic[];
+  signedInAttemptFailures?: PlaybackAttemptDiagnostic[];
+  generatedHlsFailure?: PlaybackAttemptDiagnostic;
+  generatedHlsIndexes?: GeneratedHlsIndexes;
+  resolvedTvInfo?: ReturnType<typeof summarizeTvInfo>;
+  tvFallback?: TvFallbackDiagnostic;
+  sabrVp9?: SabrVp9Diagnostic;
+  recoveryStage?: "hls_retry";
   client?: string;
   signedIn?: boolean;
   adaptiveFormats?: AdaptiveFormatDiagnostic[];
@@ -66,6 +86,7 @@ export interface Vp9HlsStatus {
 
 const statusFile = new File(Paths.cache, "reacttube-vp9-hls-status.json");
 let writeQueue = Promise.resolve();
+const tvShortsRecent: TvShortsStartup[] = [];
 
 /** Replaces the last tiny status record in Library/Caches. */
 export function writeVp9HlsStatus(status: Vp9HlsStatus) {
@@ -73,8 +94,46 @@ export function writeVp9HlsStatus(status: Vp9HlsStatus) {
     .catch(() => {})
     .then(async () => {
       try {
-        const json = JSON.stringify({...status, updatedAt: Date.now()});
-        if (MediaServer?.writePlaybackDiagnostic?.(json) === true) return;
+        if (status.tvShortsStartup) {
+          tvShortsRecent.push(status.tvShortsStartup);
+          if (tvShortsRecent.length > 3) tvShortsRecent.shift();
+        }
+        const json = JSON.stringify({
+          ...status,
+          ...(status.tvShortsStartup ? {tvShortsRecent} : {}),
+          updatedAt: Date.now(),
+        });
+        const {
+          attemptFailures: _attemptFailures,
+          signedInAttemptFailures: _signedInAttemptFailures,
+          generatedHlsFailure: _generatedHlsFailure,
+          generatedHlsIndexes: _generatedHlsIndexes,
+          resolvedTvInfo: _resolvedTvInfo,
+          tvFallback: _tvFallback,
+          sabrVp9: _sabrVp9,
+          tvShortsStartup: _tvShortsStartup,
+          resumeSeconds: _resumeSeconds,
+          recoveryStage: _recoveryStage,
+          ...nativeStatus
+        } = status;
+        const hasExtendedDiagnostics =
+          !!status.attemptFailures?.length ||
+          !!status.signedInAttemptFailures?.length ||
+          !!status.generatedHlsFailure ||
+          !!status.generatedHlsIndexes ||
+          !!status.resolvedTvInfo ||
+          !!status.tvFallback ||
+          !!status.sabrVp9 ||
+          !!status.tvShortsStartup ||
+          !!status.resumeSeconds ||
+          !!status.recoveryStage;
+        if (
+          MediaServer?.writePlaybackDiagnostic?.(
+            JSON.stringify({...nativeStatus, updatedAt: Date.now()}),
+          ) === true &&
+          !hasExtendedDiagnostics
+        )
+          return;
         statusFile.create({overwrite: true, intermediates: true});
         await statusFile.write(json);
       } catch {

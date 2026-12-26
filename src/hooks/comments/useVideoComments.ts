@@ -39,6 +39,7 @@ export default function useVideoComments(
   const fallbackYoutube =
     primaryYoutube === classicYoutube ? tvYoutube : classicYoutube;
   const commentsRef = useRef<YT.Comments>(undefined);
+  const requestId = useRef(0);
   /**
    * Guards the continuation request. `loadingMore` alone cannot: a scroll
    * fires several times before React has re-rendered with the new state, so
@@ -58,8 +59,13 @@ export default function useVideoComments(
     }
 
     let active = true;
+    const currentRequest = ++requestId.current;
+    commentsRef.current = undefined;
     loadingMoreRef.current = false;
+    setComments([]);
+    setCount(undefined);
     setLoading(true);
+    setLoadingMore(false);
     setError(undefined);
 
     requestCommentsWithFallback(videoId, [primaryYoutube, fallbackYoutube], {
@@ -69,7 +75,7 @@ export default function useVideoComments(
       isUsable: page => parseComments(page).length > 0,
     })
       .then(result => {
-        if (!active) {
+        if (!active || requestId.current !== currentRequest) {
           return;
         }
 
@@ -95,7 +101,7 @@ export default function useVideoComments(
       .catch(reason => {
         LOGGER.warn("Could not load comments: ", reason);
 
-        if (active) {
+        if (active && requestId.current === currentRequest) {
           setError(reason);
           setLoading(false);
         }
@@ -103,6 +109,7 @@ export default function useVideoComments(
 
     return () => {
       active = false;
+      if (requestId.current === currentRequest) requestId.current += 1;
     };
   }, [attempt, enabled, fallbackYoutube, primaryYoutube, videoId]);
 
@@ -113,20 +120,30 @@ export default function useVideoComments(
       return;
     }
 
+    const currentRequest = requestId.current;
     loadingMoreRef.current = true;
     setLoadingMore(true);
     current
       .getContinuation()
       .then(next => {
+        if (currentRequest !== requestId.current) {
+          return;
+        }
         commentsRef.current = next;
         setComments(previous =>
           mergeCommentPages(previous, parseComments(next)),
         );
       })
       .catch(reason => {
+        if (currentRequest !== requestId.current) {
+          return;
+        }
         LOGGER.warn("Could not load more comments: ", reason);
       })
       .finally(() => {
+        if (currentRequest !== requestId.current) {
+          return;
+        }
         loadingMoreRef.current = false;
         setLoadingMore(false);
       });

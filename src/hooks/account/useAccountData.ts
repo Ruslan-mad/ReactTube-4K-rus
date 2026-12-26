@@ -136,7 +136,7 @@ export default function useAccountData() {
     LOGGER.debug("Logged in: ", youtube.session.logged_in);
 
     const onAuthPending = (data: DeviceCodeResponse) => {
-      LOGGER.debug("Auth Pending: " + JSON.stringify(data));
+      LOGGER.debug("Auth Pending: verification details received");
       setQRCodeData(toPendingLogin(data));
       setLoginStatus("pending");
     };

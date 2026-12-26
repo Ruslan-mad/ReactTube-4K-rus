@@ -1,4 +1,4 @@
-import React, {createContext, useContext} from "react";
+import React, {createContext, useContext, useMemo} from "react";
 
 import useYoutube, {type YoutubeSession} from "../hooks/useYoutube";
 
@@ -16,16 +16,12 @@ interface Props {
 export default function YoutubeContextProvider({children}: Props) {
   const classicSession = useYoutube();
   const tvSession = useYoutube();
-
-  return (
-    <Context.Provider
-      value={{
-        classicSession,
-        tvSession,
-      }}>
-      {children}
-    </Context.Provider>
+  const value = useMemo(
+    () => ({classicSession, tvSession}),
+    [classicSession, tvSession],
   );
+
+  return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
 export function useYoutubeContext() {

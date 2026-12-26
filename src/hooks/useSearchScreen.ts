@@ -1,5 +1,5 @@
 import _ from "lodash";
-import {useCallback, useMemo, useReducer, useState} from "react";
+import {useCallback, useMemo, useReducer, useRef, useState} from "react";
 
 import {useYoutubeContext} from "../context/YoutubeContext";
 import Logger from "../utils/Logger";
@@ -27,56 +27,95 @@ export default function useSearchScreen() {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>();
+  const searchGeneration = useRef(0);
+  const searchInFlight = useRef<
+    {query: string; promise: Promise<void>} | undefined
+  >(undefined);
+  const continuationGeneration = useRef(0);
+  const continuationInFlight = useRef<number | undefined>(undefined);
 
   const search = useCallback(
-    async (nextQuery: string) => {
+    (nextQuery: string) => {
       if (!innerTube) {
-        return;
+        return Promise.resolve();
       }
+      if (searchInFlight.current?.query === nextQuery) {
+        return searchInFlight.current.promise;
+      }
+
+      const requestId = ++searchGeneration.current;
+      continuationInFlight.current = undefined;
       setQuery(nextQuery);
       setError(undefined);
+      dispatch(undefined);
+      setSearchData(undefined);
       // Clear results on empty query
       if (nextQuery.length === 0) {
-        dispatch(undefined);
-        setSearchData(undefined);
-        return;
+        setLoading(false);
+        return Promise.resolve();
       }
 
       setLoading(true);
-
-      try {
-        const result = await innerTube.search(nextQuery);
-        dispatch(undefined);
-        if (result.results && result.results.length > 0) {
-          dispatch(result.results);
-        } else {
-          LOGGER.debug("No results available");
+      const promise = (async () => {
+        try {
+          const result = await innerTube.search(nextQuery);
+          if (requestId !== searchGeneration.current) return;
+          if (result.results && result.results.length > 0) {
+            dispatch(result.results);
+          } else {
+            LOGGER.debug("No results available");
+          }
+          setSearchData(result);
+        } catch (reason) {
+          if (requestId !== searchGeneration.current) return;
+          LOGGER.warn("Error while searching: ", reason);
+          setError(reason);
+        } finally {
+          if (requestId === searchGeneration.current) setLoading(false);
         }
-        setSearchData(result);
-      } catch (reason) {
-        LOGGER.warn("Error while searching: ", reason);
-        setError(reason);
-      } finally {
-        setLoading(false);
-      }
+      })();
+      searchInFlight.current = {query: nextQuery, promise};
+      const clearInFlight = () => {
+        if (searchInFlight.current?.promise === promise) {
+          searchInFlight.current = undefined;
+        }
+      };
+      promise.then(clearInFlight, clearInFlight);
+      return promise;
     },
     [innerTube],
   );
 
   const fetchMore = useCallback(async () => {
-    if (!searchData) {
-      throw new Error("No Search Available");
+    if (
+      !searchData ||
+      !searchData.has_continuation ||
+      continuationInFlight.current !== undefined
+    ) {
+      return;
     }
-    if (!searchData.has_continuation) {
-      return new Error("No Search Continue Available");
+    const requestId = searchGeneration.current;
+    const continuationId = ++continuationGeneration.current;
+    continuationInFlight.current = continuationId;
+    try {
+      const result = await searchData.getContinuation();
+      if (requestId !== searchGeneration.current) return;
+      if (result.results && result.results.length > 0) {
+        dispatch(result.results);
+      } else {
+        LOGGER.debug("No results available");
+      }
+      setSearchData(result);
+    } catch (reason) {
+      if (requestId === searchGeneration.current) {
+        LOGGER.warn("Error while loading more search results: ", reason);
+        setError(reason);
+      }
+    } finally {
+      if (continuationInFlight.current === continuationId) {
+        continuationInFlight.current = undefined;
+      }
     }
-    const result = await searchData.getContinuation();
-    if (result.results && result.results.length > 0) {
-      dispatch(result.results);
-    } else {
-      LOGGER.debug("No results available");
-    }
-    setSearchData(result);
   }, [searchData]);
 
   const searchSuggestions = useCallback(

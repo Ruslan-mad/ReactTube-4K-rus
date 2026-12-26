@@ -109,7 +109,7 @@ test("keeps real YouTube reply thread data on comments with replies", () => {
   );
 });
 
-test("TV panel replies use a separate modal and keep the comments route open", () => {
+test("TV panel replies stay in the panel and keep the comments route open", () => {
   const screen = readFileSync(
     new URL(
       "../src/components/video/tv/VideoSidePanelScreen.tsx",
@@ -122,11 +122,10 @@ test("TV panel replies use a separate modal and keep the comments route open", (
     "utf8",
   );
 
-  assert.match(list, /<Modal[\s\S]*?onRequestClose=\{closeReplies\}/);
-  assert.match(list, /onDismiss=\{restoreCommentFocus\}/);
-  assert.match(list, /visible=\{Boolean\(replyParent\)\}/);
+  assert.match(list, /onOpenReplies=\{onOpenReplies\}/);
   assert.match(list, /onPress=\{onClosePanel\}/);
-  assert.doesNotMatch(screen, /usePreventRemove|BackHandler/);
+  assert.match(screen, /navigation\.navigate\("VideoCommentReplies"/);
+  assert.match(screen, /replySelection\.select\(parent\)/);
   assert.match(list, /onPress=\{onBack\}/);
 });
 

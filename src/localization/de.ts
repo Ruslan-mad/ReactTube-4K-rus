@@ -57,7 +57,7 @@ export const de = {
   "video.quality.vp9Fallback":
     "Die gewählte Qualität ist nicht verfügbar. Eine andere Auflösung wird versucht.",
   "video.quality.avc1080Fallback":
-    "Hohe Qualität ist in dieser Sitzung nicht verfügbar. Wiedergabe mit 1080p.",
+    "Das Video konnte nicht in 4K geladen werden. Eine andere Auflösung wird versucht.",
   "settings.historyEnabled": "Verlauf aktiviert",
   "settings.topShelf.enabled": "Empfehlungen auf dem Apple TV-Home-Bildschirm",
   "settings.topShelf.hint":

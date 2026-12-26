@@ -7,12 +7,12 @@ import {parseArrayHorizontalData} from "@/extraction/ArrayExtraction";
 import {HorizontalData} from "@/extraction/ShelfExtraction";
 import {getShortsFeedItems} from "@/screens/tv/shortsFeedModel";
 import Logger from "@/utils/Logger";
+import {YTTV} from "@/utils/Youtube";
 import {
   getShortsHomeCache,
   getShortsHomeCacheGeneration,
   setShortsHomeCache,
 } from "@/utils/shortsHomeCache";
-import {YTTV} from "@/utils/Youtube";
 
 const LOGGER = Logger.extend("HOOKS");
 

@@ -79,3 +79,35 @@ test("shorts still pause when inactive or manually paused under the panel", () =
     true,
   );
 });
+
+test("a replies route only preserves playback above its own panel and video", () => {
+  const replies = {key: "replies-1", name: "VideoCommentReplies"};
+  assert.equal(
+    isVideoInfoPanelOverRoute(
+      {index: 2, routes: [video, panel, replies]},
+      video.key,
+    ),
+    true,
+  );
+  assert.equal(
+    isVideoInfoPanelOverRoute(
+      {index: 2, routes: [video, panel, replies]},
+      "other-video",
+    ),
+    false,
+  );
+  assert.equal(
+    isVideoInfoPanelOverRoute({index: 1, routes: [video, replies]}, video.key),
+    false,
+  );
+  assert.equal(
+    isVideoInfoPanelOverRoute(
+      {
+        index: 3,
+        routes: [video, panel, {key: "other", name: "Search"}, replies],
+      },
+      video.key,
+    ),
+    false,
+  );
+});

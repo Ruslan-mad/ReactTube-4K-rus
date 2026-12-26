@@ -179,6 +179,8 @@ export interface YTVideoInfo {
   generated_hls_url?: string;
   /** Master playlist of the local SABR server (plan phase 6.5). */
   sabr_hls_url?: string;
+  /** Already resolved by the authenticated TV metadata session. */
+  tv_progressive_url?: string;
   /**
    * Direct stream URLs for the VLC player: VP9 above 1080p, which AVPlayer
    * cannot decode on Apple TV, with the audio as a separate stream.

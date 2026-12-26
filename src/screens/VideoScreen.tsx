@@ -35,7 +35,9 @@ import {RootStackParamList} from "@/navigation/RootStackNavigator";
 import {ErrorState} from "@/ui/components";
 import {VideoDetailSkeleton, createVideoDetailViewModel} from "@/ui/patterns";
 import {useTVRemoteEvent} from "@/ui/tv";
+import {isVp9PlaybackSource} from "@/utils/PlaybackLadder";
 import {formatResolutionLabel, qualityTierHeight} from "@/utils/PlaybackSize";
+import {showMessage} from "@/utils/ShowFlashMessageHelper";
 import {
   parseVideoQuality,
   selectedVideoQualityOption,
@@ -44,13 +46,11 @@ import {
   type VideoQuality,
 } from "@/utils/VideoQuality";
 import {writeVp9HlsStatus} from "@/utils/Vp9HlsStatus";
-import {isVp9PlaybackSource} from "@/utils/PlaybackLadder";
 import {
   isVideoInfoPanelOverRoute,
   shouldPauseForNavigation,
 } from "@/utils/navigation/videoInfoPlayback";
 import {isNetworkError} from "@/utils/network/connectivity";
-import {showMessage} from "@/utils/ShowFlashMessageHelper";
 
 type Props = NativeStackScreenProps<RootStackParamList, "VideoScreen">;
 
@@ -158,7 +158,11 @@ export default function VideoScreen({route, navigation}: Props) {
       tvSystemPlayer: tvSystemPlayerResume,
     },
   );
-  const {parsedChannel} = useChannelDetails(YTVideoInfo?.channel_id ?? "");
+  const {parsedChannel} = useChannelDetails(
+    appSettings.ownOverlayEnabled || appSettings.vlcEnabled
+      ? (YTVideoInfo?.channel_id ?? "")
+      : "",
+  );
   const nativeTextTrack = useNativeTextTrackSelection(
     YTVideoInfo?.subtitles,
     playbackSource?.kind,
@@ -184,6 +188,8 @@ export default function VideoScreen({route, navigation}: Props) {
   const vp9FallbackNotified = useRef(false);
   const vp9ObservedSourceKey = useRef<string | undefined>(undefined);
   const vp9HdrSelectedVideoId = useRef<string | undefined>(undefined);
+  const playbackAttemptKeyRef = useRef(playbackAttemptKey);
+  playbackAttemptKeyRef.current = playbackAttemptKey;
   useEffect(() => {
     vp9FallbackAttempt.current = false;
     vp9FallbackNotified.current = false;
@@ -194,7 +200,13 @@ export default function VideoScreen({route, navigation}: Props) {
     vp9ObservedSourceKey.current = undefined;
   }, [playbackSource?.kind, playbackSource?.uri, requestedHighTier]);
   const handlePlaybackFailure = useCallback(
-    (reason: string) => {
+    (reason: string, attemptKey?: string) => {
+      if (
+        attemptKey !== undefined &&
+        attemptKey !== playbackAttemptKeyRef.current
+      ) {
+        return;
+      }
       const sourceKind = playbackSource?.kind;
       if (isVp9PlaybackSource(sourceKind)) {
         vp9FallbackAttempt.current = true;
@@ -211,10 +223,11 @@ export default function VideoScreen({route, navigation}: Props) {
           hdr: sourceKind === "youtube-vp9-hdr-hls",
         });
       }
-      reportPlaybackFailure(reason);
+      reportPlaybackFailure(reason, attemptKey);
     },
     [
       playbackSource?.kind,
+      playbackAttemptKey,
       reportPlaybackFailure,
       requestedHighTier,
       videoId,
@@ -226,7 +239,7 @@ export default function VideoScreen({route, navigation}: Props) {
       const sourceKind = playbackSource?.kind;
       if (isVp9PlaybackSource(sourceKind)) {
         const isHdr = sourceKind === "youtube-vp9-hdr-hls";
-        const statusKey = `${videoId}:${sourceKind}:${requestedHighTier ?? "auto"}:${playbackSource?.uri ?? ""}`;
+        const statusKey = `${playbackAttemptKey}:${sourceKind}:${requestedHighTier ?? "auto"}:${infos.width}x${infos.height}`;
         if (vp9ObservedSourceKey.current === statusKey) return;
         vp9ObservedSourceKey.current = statusKey;
         writeVp9HlsStatus({
@@ -247,7 +260,7 @@ export default function VideoScreen({route, navigation}: Props) {
         vp9FallbackAttempt.current &&
         playbackSource?.kind === "youtube-hls"
       ) {
-        const statusKey = `${videoId}:fallback:${requestedHighTier ?? "auto"}:${playbackSource?.uri ?? ""}`;
+        const statusKey = `${playbackAttemptKey}:fallback:${requestedHighTier ?? "auto"}:${infos.width}x${infos.height}`;
         if (vp9ObservedSourceKey.current === statusKey) return;
         vp9ObservedSourceKey.current = statusKey;
         writeVp9HlsStatus({
@@ -274,7 +287,7 @@ export default function VideoScreen({route, navigation}: Props) {
     },
     [
       playbackSource?.kind,
-      playbackSource?.uri,
+      playbackAttemptKey,
       requestedHighTier,
       videoId,
       YTVideoInfo?.vp9_hls_codecs,
@@ -670,6 +683,7 @@ export default function VideoScreen({route, navigation}: Props) {
         />
       ) : (
         <VideoComponent
+          key={playbackAttemptKey}
           url={videoUrl}
           startPositionSeconds={startTime}
           startPositionAtSource={tvSystemPlayerResume}

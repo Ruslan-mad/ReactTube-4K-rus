@@ -74,6 +74,81 @@ export type PlaybackDiagnosticCode =
   | "OK"
   | "other";
 
+export interface PlaybackAttemptDiagnostic {
+  code: PlaybackDiagnosticCode;
+  category: "http" | "network" | "timeout" | "aborted" | "other";
+  httpStatus?: number;
+  reasonKind?: "bot_check" | "age" | "private" | "membership" | "other";
+}
+
+/** Diagnostic classification only. It never affects session or access decisions. */
+function diagnosticReasonKind(
+  reason: string,
+): PlaybackAttemptDiagnostic["reasonKind"] {
+  if (/not a bot|kein (?:roboter|bot)|не (?:робот|бот)/i.test(reason))
+    return "bot_check";
+  if (
+    isAgeRestrictedReason(reason) ||
+    /подтверд.{0,18}возраст|возрастн.{0,10}ограничен|неподходящ.{0,18}пользовател/i.test(
+      reason,
+    )
+  )
+    return "age";
+  if (
+    isPrivateVideoReason(reason) ||
+    /доступ к (?:этому )?видео ограничен|приватное видео|видео с ограниченным доступом|закрытое видео/i.test(
+      reason,
+    )
+  )
+    return "private";
+  if (
+    isMembersOnlyReason(reason) ||
+    /спонсор(?:ам|ом|ов|ы|ство).{0,30}канал|только для спонсоров/i.test(reason)
+  )
+    return "membership";
+  return "other";
+}
+
+/** Reduce request failures to safe categories; never persist messages or URLs. */
+export function sanitizePlaybackAttemptFailures(
+  attempts:
+    | readonly {status?: string; error?: string; reason?: string}[]
+    | undefined,
+): PlaybackAttemptDiagnostic[] {
+  return (attempts ?? []).map(attempt => {
+    const error = attempt.error ?? "";
+    const statusMatch = error.match(
+      /(?:HTTP\s*|status(?:\s+code)?\s*[:=]?\s*)([1-5]\d\d)\b|\b([1-5]\d\d)\s+(?:Bad Request|Unauthorized|Forbidden|Not Found|Too Many Requests|Server Error)/i,
+    );
+    const httpStatus = Number(statusMatch?.[1] ?? statusMatch?.[2]);
+    const category: PlaybackAttemptDiagnostic["category"] = httpStatus
+      ? "http"
+      : /timeout|timed out|deadline/i.test(error)
+        ? "timeout"
+        : /abort|cancel/i.test(error)
+          ? "aborted"
+          : /network|fetch|socket|connection|dns/i.test(error)
+            ? "network"
+            : "other";
+
+    return {
+      code:
+        attempt.status === "LOGIN_REQUIRED" ||
+        attempt.status === "UNPLAYABLE" ||
+        attempt.status === "OK"
+          ? attempt.status
+          : error
+            ? "ERROR"
+            : "other",
+      category,
+      ...(httpStatus ? {httpStatus} : {}),
+      ...(attempt.reason
+        ? {reasonKind: diagnosticReasonKind(attempt.reason)}
+        : {}),
+    };
+  });
+}
+
 export function sanitizePlaybackAttemptCodes(
   attempts: readonly {status?: string; error?: string}[] | undefined,
 ): PlaybackDiagnosticCode[] {
