@@ -28,6 +28,7 @@
 import MediaServer from "../../modules/media-server";
 
 import Logger from "@/utils/Logger";
+import {acquireMediaServerLease} from "@/utils/MediaServerLease";
 import {
   createResumeReader,
   sabrResume,
@@ -51,8 +52,6 @@ const SEGMENT_SEGMENT = "seg";
 
 /** From here on the stream counts as dead and failures are only logged. */
 const MAX_CONSECUTIVE_FAILURES = 3;
-
-const activeSabrStreams = new Set<symbol>();
 
 type SabrVideoInfo = Pick<
   YT.VideoInfo,
@@ -226,17 +225,14 @@ export async function startSabrPlayback(
       signal: transportAbort.signal,
     }) as ReturnType<SabrFetch>;
   let subscription: {remove: () => void} | undefined;
-  let lease: symbol | undefined;
+  let releaseServerLease: (() => Promise<void>) | undefined;
   let registrationRoot: string | undefined;
   const cleanup = async () => {
     transportAbort.abort();
     subscription?.remove();
     if (registrationRoot) server.unregisterPrefix?.(registrationRoot);
     options.signal?.removeEventListener("abort", abort);
-    if (lease) {
-      activeSabrStreams.delete(lease);
-      if (!activeSabrStreams.size) await server.stopServer();
-    }
+    await releaseServerLease?.();
     await Promise.all(
       [source, ...extraSources].map(each => each?.close().catch(() => {})),
     );
@@ -384,9 +380,9 @@ export async function startSabrPlayback(
     }
 
     checkAbort();
-    lease = Symbol("sabr-playback");
-    activeSabrStreams.add(lease);
-    const {port} = await server.startServer();
+    const serverLease = await acquireMediaServerLease(server);
+    releaseServerLease = serverLease.release;
+    const {port} = serverLease;
     checkAbort();
     const token = randomToken();
     const root = `/sabr/${token}`;

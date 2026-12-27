@@ -75,6 +75,8 @@ export const de = {
     "Dieses Video ist für dein Konto nicht verfügbar. Melde dich an oder nutze ein Konto, das es ansehen darf.",
   "video.playback.membersOnly":
     "Dieses Video ist nur für Kanalmitglieder verfügbar. Melde dich mit einem Konto an, das Mitglied dieses Kanals ist.",
+  "video.playback.liveUnavailable":
+    "YouTube hat für diese Liveübertragung keinen mit Apple TV kompatiblen Stream bereitgestellt. Versuche es später erneut.",
   "video.playback.exhausted":
     "Keine der verfügbaren Wiedergabearten hat funktioniert. Bitte versuche es erneut.",
   "settings.resolution.localHlsAv1":
@@ -519,6 +521,11 @@ export const de = {
   "video.download.failed": "Audio-Download fehlgeschlagen",
   "video.action.description": "Beschreibung",
   "video.action.comments": "Kommentare",
+  "video.liveChat.hide": "Chat ausblenden",
+  "video.liveChat.show": "Chat anzeigen",
+  "video.liveChat.loading": "Live-Chat wird geladen",
+  "video.liveChat.unavailable": "Live-Chat nicht verfügbar",
+  "video.liveChat.viewer": "Zuschauer",
   "video.action.queue": "Warteschlange",
   "video.description.title": "Beschreibung",
   "video.description.empty": "Dieses Video hat keine Beschreibung.",

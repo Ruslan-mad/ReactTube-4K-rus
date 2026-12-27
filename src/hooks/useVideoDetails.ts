@@ -88,6 +88,16 @@ import {
   shouldShowTvUhdFallback,
   shouldUseAdaptiveTvSdrStartup,
 } from "@/utils/TvHighQualityPlayback";
+import {startTvLiveHls} from "@/utils/TvLiveHls";
+import {
+  activeTvBroadcast,
+  resolveTvLivePlayback,
+  TvLiveUnavailableError,
+  type LiveAcceptance,
+  type TvLiveSource,
+  type TvLiveDiagnostic,
+} from "@/utils/TvLivePlayback";
+import {probeLiveSegments} from "@/utils/TvLiveProbe";
 import {summarizeHighAdaptiveFormats} from "@/utils/TvPlaybackDiagnostics";
 import {
   prepareTvPlaybackFallback,
@@ -108,7 +118,15 @@ import {
 } from "@/utils/VideoQuality";
 import {pickVlcFormats} from "@/utils/VlcPlayback";
 import {writeVp9HlsStatus} from "@/utils/Vp9HlsStatus";
-import {Constants, Innertube, Misc, YT, YTTV, YTNodes} from "@/utils/Youtube";
+import {
+  Constants,
+  Innertube,
+  Misc,
+  Sabr,
+  YT,
+  YTTV,
+  YTNodes,
+} from "@/utils/Youtube";
 import {
   clientNeedsPoToken,
   getContentPoToken,
@@ -463,6 +481,7 @@ export default function useVideoDetails(
     !vlcEnabled &&
     (fixedQuality ?? 0) >= 1440;
   const tvSystemPlayer = tvSystemPlayerRequested;
+  const tvLiveEnabled = tvSystemPlayer && !tvShorts && !vlcEnabled;
   const manualUhd = tvHighQuality && qualityOverride === 2160;
   const vp9Ready = tvHighQuality ? prepareVp9Decoder() : false;
   const allowHdrVp9 = options?.allowHdrVp9 === true;
@@ -491,6 +510,18 @@ export default function useVideoDetails(
    * left, otherwise the port stays taken and the stream keeps running.
    */
   const sabrRef = useRef<SabrPlaybackSource | undefined>(undefined);
+  const liveVp9 = useRef<
+    | {
+        uri: string;
+        signal: AbortSignal;
+        failed: boolean;
+        target: typeof videoId;
+        quality?: number;
+        refresh: boolean;
+      }
+    | undefined
+  >(undefined);
+  const manualLiveStop = useRef<(() => Promise<void>) | undefined>(undefined);
 
   // Read through a ref: choosing a subtitle changes the preferred language,
   // which must not reload the video.
@@ -694,10 +725,127 @@ export default function useVideoDetails(
     let preparedDetails: YTVideoInfo | undefined;
     const tvMetadata =
       client === "TV" ? tvYoutube?.tv?.getInfo(videoId) : undefined;
+    const targetId =
+      typeof videoId === "string"
+        ? videoId
+        : (videoId.payload?.videoId as string | undefined);
+    // A native item failure gets one AVC attempt for this broadcast only.
+    // The usual retry, quality change or next video can try VP9 again.
+    const previousLive = liveVp9.current;
+    const forceAvc =
+      !!previousLive?.failed &&
+      previousLive.refresh !== refresh &&
+      previousLive.target === videoId &&
+      previousLive.quality === configuredQuality;
+    liveVp9.current = undefined;
+    let liveFailure: TvLiveUnavailableError | undefined;
+    const resolveSource = async (mode: PlaybackMode, signal: AbortSignal) => {
+      if (liveFailure) return;
+      const resolvePlayer = (
+        attemptSignal: AbortSignal,
+        acceptLive?: LiveAcceptance,
+      ) =>
+        resolveStreamingSource(youtube, videoId, {
+          mode,
+          signal: attemptSignal,
+          acceptLive,
+          // A failing /next request must not discard an otherwise usable /player response.
+          playerOnly: tvHighQuality || undefined,
+          retryHlsOnly: tvHighQuality,
+          signedInYoutube: tvYoutube,
+          throwOnAccessDenied: automatic,
+          useSignedInOnSourceFailure: client === "TV",
+          preferSignedIn: tvShorts && !!tvYoutube?.session.logged_in,
+          diagnosticTier: fixedQuality,
+          diagnosticEnabled:
+            client === "TV" && Platform.OS === "ios" && Platform.isTV,
+          onSignedInFallbackStart: claimSignedInRetry,
+        });
+      if (!tvLiveEnabled) return resolvePlayer(signal);
+      let livePrepMs: number | undefined;
+      const reportLive = (tvLive: TvLiveDiagnostic) => {
+        const elapsed = Math.max(0, Date.now() - sourceResolutionStartedAt);
+        if (tvLive.selected) livePrepMs ??= elapsed;
+        writeVp9HlsStatus({
+          code: tvLive.selected
+            ? "player_source_ready"
+            : "source_resolution_failed",
+          hasHls: tvLive.hasHls || tvLive.localHls === true,
+          canGenerateHls: false,
+          prepMs: livePrepMs ?? elapsed,
+          tvLive,
+        });
+      };
+      try {
+        return await resolveTvLivePlayback(
+          targetId,
+          signal,
+          tvMetadata,
+          resolvePlayer,
+          reportLive,
+          async (tvLive, candidates) => {
+            if (!targetId) return;
+            const local = await probeLiveSegments(
+              candidates,
+              targetId,
+              signal,
+              probes => {
+                tvLive.probes = probes;
+                reportLive({...tvLive, probes});
+              },
+              Constants.STREAM_HEADERS,
+              {
+                maxHeight: configuredQuality,
+                allowHdrVp9,
+                canDecodeVp9: prepareVp9Decoder,
+                forceAvc,
+                startHls: startTvLiveHls,
+                sabr: Sabr.SabrStream,
+                tvVersion: Constants.CLIENTS.TV.VERSION,
+              },
+            ).catch(() => undefined);
+            if (local?.vp9 && !signal.aborted) {
+              liveVp9.current = {
+                uri: local.masterUri,
+                signal,
+                failed: false,
+                target: videoId,
+                quality: configuredQuality,
+                refresh,
+              };
+            }
+            if (local && !signal.aborted && !automatic)
+              manualLiveStop.current = local.stop;
+            return local;
+          },
+        );
+      } catch (reason) {
+        if (reason instanceof TvLiveUnavailableError) liveFailure = reason;
+        throw reason;
+      }
+    };
+    const publishLive = (source: TvLiveSource, tvInfo?: YTTV.VideoInfo) => {
+      // Preserve the original live master (or media playlist) for AVPlayer.
+      // Filtering for indexed VOD variants drops valid live renditions.
+      const details =
+        source.live === "tv"
+          ? getElementDataFromTVVideoInfo(source.info)
+          : videoDetailsFromSource(source.player, tvInfo);
+      preparedDetails = {
+        ...details,
+        livestream: true,
+        hls_manifest_url: source.uri,
+        best_format: undefined,
+      };
+      if (source.live === "player") resolvedStreaming = source.player;
+      setStartTime(playbackStartAt(undefined));
+      publish(preparedDetails);
+    };
     !automatic &&
       tvMetadata
         ?.then(info => {
           if (!active || sourceAbortController.signal.aborted || !info) return;
+          if (tvLiveEnabled && info.basic_info.id !== targetId) return;
           resolvedTvInfo = info;
           videoTVRef.current = info;
           const currentStreaming = resolvedStreaming;
@@ -722,6 +870,11 @@ export default function useVideoDetails(
       setAutoState(undefined);
       const publishAutomaticSource = (source: AutomaticVideoSource) => {
         if (!active) return;
+        if ("live" in source.streaming) {
+          publishLive(source.streaming, tvInfo);
+          published = true;
+          return;
+        }
         if (!published && client !== "TV")
           videoRef.current = source.streaming.info;
         const parsed = videoDetailsFromSource(source.streaming, tvInfo);
@@ -734,6 +887,7 @@ export default function useVideoDetails(
       tvMetadata
         ?.then(info => {
           if (!active || !info) return;
+          if (tvLiveEnabled && info.basic_info.id !== targetId) return;
           tvInfo = info;
           videoTVRef.current = info;
           if (session?.state.source) {
@@ -750,19 +904,7 @@ export default function useVideoDetails(
           if (!active) return;
           const order = automaticPlaybackOrder(capabilities);
           const prepare = createAutomaticVideoPreparer({
-            resolve: (mode, signal) =>
-              resolveStreamingSource(youtube, videoId, {
-                mode,
-                signal,
-                signedInYoutube: tvYoutube,
-                throwOnAccessDenied: true,
-                useSignedInOnSourceFailure: client === "TV",
-                preferSignedIn: tvShorts && !!tvYoutube?.session.logged_in,
-                diagnosticTier: fixedQuality,
-                diagnosticEnabled:
-                  client === "TV" && Platform.OS === "ios" && Platform.isTV,
-                onSignedInFallbackStart: claimSignedInRetry,
-              }),
+            resolve: resolveSource,
             generate: async (streaming, av1Allowed, signal) => {
               const uri = await buildGeneratedHls(
                 streaming.info,
@@ -832,7 +974,9 @@ export default function useVideoDetails(
                   publishAutomaticSource(state.source);
                 }
               } else if (state.phase === "failed") {
-                setError(new Error("Automatic playback exhausted"));
+                setError(
+                  liveFailure ?? new Error("Automatic playback exhausted"),
+                );
               }
             },
           });
@@ -851,24 +995,17 @@ export default function useVideoDetails(
       };
     }
 
+    const sourceTask = resolveSource(streamMode, sourceAbortController.signal);
     withPlaybackDeadline(
-      resolveStreamingSource(youtube, videoId, {
-        mode: streamMode,
-        // High-quality tvOS playback has a separate TV metadata request. Do
-        // not let a failing /next request discard a usable /player response.
-        playerOnly: tvHighQuality,
-        retryHlsOnly: tvHighQuality,
-        signedInYoutube: tvYoutube,
-        signal: sourceAbortController.signal,
-        useSignedInOnSourceFailure: client === "TV",
-        preferSignedIn: tvShorts && !!tvYoutube?.session.logged_in,
-        diagnosticTier: fixedQuality,
-        diagnosticEnabled:
-          client === "TV" && Platform.OS === "ios" && Platform.isTV,
-        onSignedInFallbackStart: claimSignedInRetry,
-      }).then(async streaming => {
+      sourceTask.then(async streaming => {
         if (!active || sourceAbortController.signal.aborted) return;
         if (!streaming) throw new Error("No video source available");
+        if ("live" in streaming) {
+          publishLive(streaming, resolvedTvInfo);
+          setManualRetryPending(false);
+          setLoading(false);
+          return;
+        }
         resolvedStreaming = streaming;
         const tvShortsStartup: TvShortsStartup | undefined = tvShorts
           ? {
@@ -892,7 +1029,15 @@ export default function useVideoDetails(
         LOGGER.info(describeStreamingData(streaming.info, streaming.client));
         const parsed = videoDetailsFromSource(streaming, tvInfo);
         const initialResumeSeconds = resumeFor(streaming);
-        if (tvHighQuality && !parsed.hls_manifest_url) {
+        if (
+          tvHighQuality &&
+          !parsed.hls_manifest_url &&
+          !(
+            tvLiveEnabled &&
+            tvInfo &&
+            (activeTvBroadcast(tvInfo) || tvInfo.basic_info.is_upcoming)
+          )
+        ) {
           parsed.hls_manifest_url = matchingTvHls(
             tvInfo,
             streaming.info.basic_info.id,
@@ -1306,10 +1451,12 @@ export default function useVideoDetails(
       active = false;
       sourceAbortController.abort();
       vp9Source?.stop().catch(() => {});
+      manualLiveStop.current = undefined;
       replaceSabrSource(undefined);
     };
   }, [
     playbackMode,
+    tvLiveEnabled,
     automatic,
     allowHdrVp9,
     adaptiveSdrStartup,
@@ -1511,11 +1658,14 @@ export default function useVideoDetails(
    * Only here, because the duration comes from the metadata and is not yet
    * known when the marker is set.
    */
-  const resumeSeconds = clampPlaybackResumePosition(
-    startTime.seconds,
-    videoInfo?.durationSeconds,
-    startTime.fromPlayback,
-  );
+  const resumeSeconds =
+    tvLiveEnabled && videoInfo?.livestream
+      ? undefined
+      : clampPlaybackResumePosition(
+          startTime.seconds,
+          videoInfo?.durationSeconds,
+          startTime.fromPlayback,
+        );
 
   const videoUrl = useMemo(
     () =>
@@ -1589,6 +1739,8 @@ export default function useVideoDetails(
       );
       if (transition.kind === "ignored") return;
       if (transition.kind === "exhausted") {
+        manualLiveStop.current?.().catch(() => {});
+        manualLiveStop.current = undefined;
         LOGGER.warn(
           `Wiedergabe gescheitert (${reason}) — keine weitere Stufe vorhanden.`,
         );
@@ -1650,10 +1802,32 @@ export default function useVideoDetails(
         waitingForNetworkRef.current = true;
         return;
       }
+      const live = liveVp9.current;
+      if (live && live.uri === currentUri) {
+        if (
+          live.failed ||
+          live.signal.aborted ||
+          (automatic
+            ? !automaticCallbacks.current()
+            : failedAttemptKey !== undefined &&
+              failedAttemptKey !== manualAttemptKeyRef.current)
+        )
+          return;
+        live.failed = true;
+        reload(0);
+        return;
+      }
       if (automatic) sourceFailure(reason);
       else reportPlaybackFailure(reason, failedAttemptKey);
     },
-    [automatic, reportPlaybackFailure, sourceFailure],
+    [
+      automatic,
+      automaticCallbacks,
+      currentUri,
+      reload,
+      reportPlaybackFailure,
+      sourceFailure,
+    ],
   );
   // Follows the undebounced state too: a drop shorter than the debounce
   // never counts as a reconnect, yet the player may already be waiting.
@@ -1874,7 +2048,10 @@ export default function useVideoDetails(
       ? `auto:${automaticState.runId}:${automaticState.attemptId}`
       : manualAttemptKey,
     /** Why automatic playback gave up, as a message key for the screens. */
-    playbackFailureKey: automaticPlaybackFailureKey(automatic, automaticState),
+    playbackFailureKey:
+      error instanceof TvLiveUnavailableError
+        ? ("video.playback.liveUnavailable" as const)
+        : automaticPlaybackFailureKey(automatic, automaticState),
     reportProgress,
     startTime: resumeSeconds,
     watchNextFeed,

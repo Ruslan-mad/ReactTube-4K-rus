@@ -19,6 +19,7 @@ import EndCard from "../components/video/EndCard";
 import VideoEndCard from "../components/video/VideoEndCard";
 import VideoPlayerNative from "../components/video/VideoPlayerNative";
 import VideoPlayerVLC from "../components/video/VideoPlayerVLC";
+import {TVLiveChatOverlay} from "../components/video/tv/TVLiveChatOverlay";
 import VideoPlayer, {
   VideoPlayerRefs,
 } from "../components/video/videoPlayer/VideoPlayer";
@@ -30,6 +31,7 @@ import {useAppData} from "@/context/AppDataContext";
 import {useVideoSidePanel} from "@/context/VideoSidePanelContext";
 import useChannelDetails from "@/hooks/useChannelDetails";
 import {useNativeTextTrackSelection} from "@/hooks/video/useNativeTextTrackSelection";
+import {useTVLiveChat} from "@/hooks/video/useTVLiveChat";
 import {useTranslation} from "@/localization";
 import {RootStackParamList} from "@/navigation/RootStackNavigator";
 import {ErrorState} from "@/ui/components";
@@ -174,6 +176,32 @@ export default function VideoScreen({route, navigation}: Props) {
 
   const {prepare: prepareSidePanel} = useVideoSidePanel();
   const {t} = useTranslation();
+  const activeTVLive = Boolean(
+    tvSystemPlayerResume &&
+      (YTVideoInfo?.livestream ||
+        YTVideoInfo?.originalData?.basic_info?.is_live) &&
+      !YTVideoInfo?.originalData?.basic_info?.is_post_live_dvr &&
+      !YTVideoInfo?.originalData?.basic_info?.is_upcoming,
+  );
+  const [liveChatVisible, setLiveChatVisible] = useState(true);
+  const [liveChatRequested, setLiveChatRequested] = useState(false);
+  const liveChat = useTVLiveChat(
+    YTVideoInfo?.id ?? "",
+    activeTVLive && liveChatVisible,
+  );
+  const toggleLiveChat = useCallback(() => {
+    setLiveChatRequested(true);
+    setLiveChatVisible(visible => !visible);
+  }, []);
+  useEffect(() => {
+    setLiveChatVisible(true);
+    setLiveChatRequested(false);
+  }, [YTVideoInfo?.id, activeTVLive]);
+  useEffect(() => {
+    if (!liveChatRequested || liveChat.status !== "unavailable") return;
+    const timeout = setTimeout(() => setLiveChatRequested(false), 2500);
+    return () => clearTimeout(timeout);
+  }, [liveChatRequested, liveChat.status]);
   useEffect(() => {
     if (playbackNoticeKey) {
       showMessage({type: "info", message: t(playbackNoticeKey)});
@@ -322,6 +350,9 @@ export default function VideoScreen({route, navigation}: Props) {
     prepareSidePanel,
     navigation,
     t,
+    liveChatActive: activeTVLive,
+    liveChatVisible,
+    toggleLiveChat,
   });
   nativeTransportContext.current = {
     currentVideoId: YTVideoInfo?.id,
@@ -333,6 +364,9 @@ export default function VideoScreen({route, navigation}: Props) {
     prepareSidePanel,
     navigation,
     t,
+    liveChatActive: activeTVLive,
+    liveChatVisible,
+    toggleLiveChat,
   };
 
   useFocusEffect(
@@ -347,7 +381,9 @@ export default function VideoScreen({route, navigation}: Props) {
       Settings.set({
         ReactTubeActivePlayerVideoID: currentVideoId,
         ReactTubeTransportLikeTitle: t("video.action.like"),
-        ReactTubeTransportCommentsTitle: t("video.action.comments"),
+        ReactTubeTransportCommentsTitle: activeTVLive
+          ? t(liveChatVisible ? "video.liveChat.hide" : "video.liveChat.show")
+          : t("video.action.comments"),
         ReactTubeTransportLiked: Boolean(actionData?.liked),
         ReactTubeTransportQualityMenu: JSON.stringify({
           title: t("settings.videoQuality"),
@@ -383,6 +419,8 @@ export default function VideoScreen({route, navigation}: Props) {
       };
     }, [
       nativeTransportEnabled,
+      activeTVLive,
+      liveChatVisible,
       videoUrl,
       YTVideoInfo?.id,
       actionData?.liked,
@@ -459,6 +497,10 @@ export default function VideoScreen({route, navigation}: Props) {
                 quality: tier as Exclude<VideoQuality, "auto">,
               });
             }
+            return;
+          }
+          if (context.liveChatActive) {
+            context.toggleLiveChat();
             return;
           }
           if (!context.detailModel) return;
@@ -687,6 +729,7 @@ export default function VideoScreen({route, navigation}: Props) {
           url={videoUrl}
           startPositionSeconds={startTime}
           startPositionAtSource={tvSystemPlayerResume}
+          activeTvLive={activeTVLive}
           onPlaybackFailure={handlePlaybackFailure}
           onPlaybackActive={onPlaybackActive}
           onPlaybackAdvanced={onPlaybackAdvanced}
@@ -720,6 +763,14 @@ export default function VideoScreen({route, navigation}: Props) {
           }}
         />
       )}
+      {activeTVLive ? (
+        <TVLiveChatOverlay
+          chat={liveChat}
+          visible={liveChatVisible && !showEndCard}
+          showUnavailable={liveChatRequested}
+          t={t}
+        />
+      ) : null}
       <EndCard
         video={YTVideoInfo}
         visible={showEndCard}

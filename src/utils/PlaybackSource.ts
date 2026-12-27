@@ -21,6 +21,7 @@ import {
   sabrPlaybackClients,
 } from "@/utils/PlaybackResolver";
 import {parsePlayerResolution} from "@/utils/PlayerResolution";
+import type {LiveAcceptance} from "@/utils/TvLivePlayback";
 import {writeVp9HlsStatus} from "@/utils/Vp9HlsStatus";
 import {Innertube, YT, YTNodes} from "@/utils/Youtube";
 import {poTokenForClient, poTokenMinter} from "@/utils/potoken/PoTokenProvider";
@@ -71,8 +72,7 @@ export interface StreamingSource {
   canUseSabr: boolean;
   /**
    * The streams came through the signed-in session — a private or
-   * age-restricted video. Only the app's own manifest can play it (no YouTube
-   * HLS, no SABR).
+   * age-restricted video, or a signed-in fallback for TV playback.
    */
   authenticated?: boolean;
   /** Safe failure summary from a TV HLS recovery attempt, for final diagnostics. */
@@ -146,6 +146,8 @@ export async function resolveStreamingSource(
     playerOnly?: boolean;
     /** Retry a small HLS-capable client set before using a non-HLS TV source. */
     retryHlsOnly?: boolean;
+    /** tvOS live HLS can be playable with no indexed VOD formats. */
+    acceptLive?: LiveAcceptance;
   },
 ): Promise<StreamingSource | undefined> {
   const mode = options?.mode ?? "generated";
@@ -170,7 +172,8 @@ export async function resolveStreamingSource(
     | undefined;
   let signedInAttempted = false;
   const diagnostic = (status: Parameters<typeof writeVp9HlsStatus>[0]) => {
-    if (options?.diagnosticEnabled) writeVp9HlsStatus(status);
+    if (options?.diagnosticEnabled && !options.signal?.aborted)
+      writeVp9HlsStatus(status);
   };
   diagnostic({
     code: "source_resolution_started",
@@ -202,6 +205,7 @@ export async function resolveStreamingSource(
           signedInAttemptCodes = codes;
           signedInAttemptFailures = failures;
         },
+        options.acceptLive,
       );
     } catch {
       if (options.signal?.aborted) return undefined;
@@ -270,29 +274,23 @@ export async function resolveStreamingSource(
           : mode === "youtube-hls"
             ? PLAYBACK_CLIENTS_PREFER_HLS
             : PLAYBACK_CLIENTS_DEFAULT,
-    accept:
-      mode === "sabr"
-        ? info =>
-            info.playability_status?.status === "OK" && hasSabrInputs(info)
-        : mode === "generated"
-          ? info =>
-              info.playability_status?.status === "OK" &&
-              hasIndexedMp4Formats(info)
-          : mode === "youtube-hls"
-            ? info =>
-                info.playability_status?.status === "OK" &&
-                !!info.streaming_data?.hls_manifest_url
-            : info =>
-                info.playability_status?.status === "OK" &&
-                !!info.streaming_data &&
-                [
-                  ...(info.streaming_data.formats ?? []),
-                  ...(info.streaming_data.adaptive_formats ?? []),
-                ].some(
-                  format =>
-                    format.has_video &&
-                    (format.url || format.signature_cipher || format.cipher),
-                ),
+    accept: info => {
+      const live = options?.acceptLive?.(info);
+      if (live !== undefined) return live;
+      if (info.playability_status?.status !== "OK") return false;
+      if (mode === "sabr") return hasSabrInputs(info);
+      if (mode === "generated") return hasIndexedMp4Formats(info);
+      if (mode === "youtube-hls")
+        return !!info.streaming_data?.hls_manifest_url;
+      return [
+        ...(info.streaming_data?.formats ?? []),
+        ...(info.streaming_data?.adaptive_formats ?? []),
+      ].some(
+        format =>
+          format.has_video &&
+          (format.url || format.signature_cipher || format.cipher),
+      );
+    },
     // If the app's own generator fails on the source, YouTube's manifest is
     // the next best stage — so the whole HLS chain stands by as a reserve. The
     // same holds for SABR: if no SABR client delivers, the phase 2 path stays.
@@ -302,12 +300,13 @@ export async function resolveStreamingSource(
         : undefined,
     // Second pass: any client with usable formats.
     acceptFallback: info =>
-      info.playability_status?.status === "OK" &&
-      !!info.streaming_data &&
-      [
-        ...(info.streaming_data.formats ?? []),
-        ...(info.streaming_data.adaptive_formats ?? []),
-      ].some(f => f.has_video && (f.url || f.signature_cipher)),
+      options?.acceptLive?.(info) ??
+      (info.playability_status?.status === "OK" &&
+        !!info.streaming_data &&
+        [
+          ...(info.streaming_data.formats ?? []),
+          ...(info.streaming_data.adaptive_formats ?? []),
+        ].some(f => f.has_video && (f.url || f.signature_cipher))),
   });
 
   const resolvedCanGenerateHls =
@@ -350,8 +349,9 @@ export async function resolveStreamingSource(
       poTokenFor: videoId ? poTokenForClient(videoId) : undefined,
       clients: ["VISIONOS", "IOS", "TV_SIMPLY", "ANDROID_VR"],
       accept: info =>
-        info.playability_status?.status === "OK" &&
-        !!info.streaming_data?.hls_manifest_url,
+        options.acceptLive?.(info) ??
+        (info.playability_status?.status === "OK" &&
+          !!info.streaming_data?.hls_manifest_url),
       acceptFallback: null,
       onFailure: attempts => {
         anonymousAttemptCodes = sanitizePlaybackAttemptCodes(attempts);
@@ -411,6 +411,7 @@ export async function resolveStreamingSource(
           signedInAttemptCodes = codes;
           signedInAttemptFailures = failures;
         },
+        options.acceptLive,
       );
       if (options.signal?.aborted) return undefined;
       if (authenticated || options.signal?.aborted) {
@@ -470,8 +471,12 @@ export async function resolveStreamingSource(
         signedInAttemptCodes = codes;
         signedInAttemptFailures = failures;
       },
+      options.acceptLive,
     );
-    if (authenticated?.canGenerateHls) {
+    if (
+      authenticated &&
+      (authenticated.canGenerateHls || options.acceptLive?.(authenticated.info))
+    ) {
       authenticated.recoveryAttemptCodes = anonymousAttemptCodes;
       authenticated.recoveryAttemptFailures = [
         ...anonymousAttemptFailures,
@@ -566,8 +571,8 @@ export async function resolveStreamingSource(
  * age-restricted videos, which need the signed-in (primary) account, and for
  * members-only videos, which need an account holding the channel membership.
  *
- * The streams carry no YouTube HLS and no SABR URL, but their byte ranges are
- * uncapped, so the app's own manifest plays them in every playback mode.
+ * VOD normally provides uncapped byte ranges for the app's manifest.
+ * A live broadcast may instead supply only a remote HLS playlist.
  */
 export async function resolveSignedInSource(
   signedInYoutube: Innertube,
@@ -577,6 +582,7 @@ export async function resolveSignedInSource(
     codes: PlaybackDiagnosticCode[],
     failures: ReturnType<typeof sanitizePlaybackAttemptFailures>,
   ) => void,
+  acceptLive?: LiveAcceptance,
 ): Promise<StreamingSource | undefined> {
   const resolved = await resolvePlaybackInfo(signedInYoutube, target, {
     signal,
@@ -588,13 +594,15 @@ export async function resolveSignedInSource(
     // elsewhere (`tv.getInfo` on TV, the player response on phones).
     playerOnly: true,
     accept: info =>
-      info.playability_status?.status === "OK" && hasIndexedMp4Formats(info),
+      acceptLive?.(info) ??
+      (info.playability_status?.status === "OK" && hasIndexedMp4Formats(info)),
     acceptFallback: info =>
-      info.playability_status?.status === "OK" &&
-      [
-        ...(info.streaming_data?.formats ?? []),
-        ...(info.streaming_data?.adaptive_formats ?? []),
-      ].some(f => f.has_video && (f.url || f.signature_cipher)),
+      acceptLive?.(info) ??
+      (info.playability_status?.status === "OK" &&
+        [
+          ...(info.streaming_data?.formats ?? []),
+          ...(info.streaming_data?.adaptive_formats ?? []),
+        ].some(f => f.has_video && (f.url || f.signature_cipher))),
     onFailure: attempts => {
       onFailure?.(
         sanitizePlaybackAttemptCodes(attempts),

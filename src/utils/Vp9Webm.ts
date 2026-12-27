@@ -325,3 +325,9 @@ export function remuxVp9Cluster(
   }
   return {data: result, start, end, frameCount: frames.length};
 }
+
+/** Live fragments can bundle the WebM header and Clusters in one Segment. */
+export function liveWebmClusters(data: Uint8Array) {
+  const segment = elements(data).find(el => el.id === SEGMENT);
+  return segment ? data.subarray(segment.start, segment.end) : data;
+}

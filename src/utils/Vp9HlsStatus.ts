@@ -4,6 +4,7 @@ import MediaServer from "../../modules/media-server";
 
 import type {GeneratedHlsIndexes} from "@/utils/GeneratedHlsFallback";
 import type {summarizeTvInfo} from "@/utils/PlaybackMetadata";
+import type {TvLiveDiagnostic} from "@/utils/TvLivePlayback";
 import type {TvFallbackDiagnostic} from "@/utils/TvPlaybackFallback";
 import type {SabrVp9Diagnostic} from "@/utils/TvSabrVp9";
 import type {TvShortsStartup} from "@/utils/TvShortsPlayback";
@@ -77,6 +78,7 @@ export interface Vp9HlsStatus {
   generatedHlsIndexes?: GeneratedHlsIndexes;
   resolvedTvInfo?: ReturnType<typeof summarizeTvInfo>;
   tvFallback?: TvFallbackDiagnostic;
+  tvLive?: TvLiveDiagnostic;
   sabrVp9?: SabrVp9Diagnostic;
   recoveryStage?: "hls_retry";
   client?: string;
@@ -110,6 +112,7 @@ export function writeVp9HlsStatus(status: Vp9HlsStatus) {
           generatedHlsIndexes: _generatedHlsIndexes,
           resolvedTvInfo: _resolvedTvInfo,
           tvFallback: _tvFallback,
+          tvLive: _tvLive,
           sabrVp9: _sabrVp9,
           tvShortsStartup: _tvShortsStartup,
           resumeSeconds: _resumeSeconds,
@@ -123,6 +126,7 @@ export function writeVp9HlsStatus(status: Vp9HlsStatus) {
           !!status.generatedHlsIndexes ||
           !!status.resolvedTvInfo ||
           !!status.tvFallback ||
+          !!status.tvLive ||
           !!status.sabrVp9 ||
           !!status.tvShortsStartup ||
           !!status.resumeSeconds ||

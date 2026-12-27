@@ -1,9 +1,10 @@
 import type {AutomaticPlaybackType} from "./AutomaticPlayback.ts";
 import type {PlaybackStep} from "./PlaybackLadder.ts";
 import type {PlaybackMode, StreamingSource} from "./PlaybackSource.ts";
+import type {TvLiveSource} from "./TvLivePlayback.ts";
 
 export interface AutomaticVideoSource extends PlaybackStep {
-  streaming: StreamingSource;
+  streaming: StreamingSource | TvLiveSource;
   dispose?: () => void | Promise<void>;
 }
 
@@ -11,7 +12,7 @@ interface SourcePreparation {
   resolve: (
     mode: PlaybackMode,
     signal: AbortSignal,
-  ) => Promise<StreamingSource | undefined>;
+  ) => Promise<StreamingSource | TvLiveSource | undefined>;
   generate: (
     source: StreamingSource,
     allowAv1: boolean,
@@ -56,16 +57,27 @@ function supportsType(source: StreamingSource, type: AutomaticPlaybackType) {
 export function createAutomaticVideoPreparer(operations: SourcePreparation) {
   const sources: StreamingSource[] = [];
   let authenticated: StreamingSource | undefined;
+  let liveSelected = false;
 
   return async (
     type: AutomaticPlaybackType,
     signal: AbortSignal,
   ): Promise<AutomaticVideoSource | undefined> => {
-    if (signal.aborted) return undefined;
+    if (signal.aborted || liveSelected) return undefined;
     let streaming = sources.find(source => supportsType(source, type));
     if (!streaming && !authenticated) {
-      streaming = await operations.resolve(modes[type], signal);
+      const resolved = await operations.resolve(modes[type], signal);
       if (signal.aborted) return undefined;
+      if (resolved && "live" in resolved) {
+        liveSelected = true;
+        return {
+          uri: resolved.uri,
+          kind: "youtube-hls",
+          label: "YouTube-HLS",
+          streaming: resolved,
+        };
+      }
+      streaming = resolved;
       if (streaming) {
         sources.push(streaming);
         if (streaming.authenticated) authenticated = streaming;

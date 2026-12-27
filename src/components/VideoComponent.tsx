@@ -40,6 +40,8 @@ interface Props {
   startPositionSeconds?: number;
   /** tvOS system playback starts at the position in its source item. */
   startPositionAtSource?: boolean;
+  /** Active Apple TV broadcasts need a larger AVPlayer forward buffer. */
+  activeTvLive?: boolean;
   /**
    * Reports that this source does not work, as an error or a stall.
    * The ladder decides what follows from it.
@@ -86,6 +88,7 @@ export default function VideoComponent({
   url,
   startPositionSeconds,
   startPositionAtSource = false,
+  activeTvLive = false,
   onPlaybackFailure,
   onPlaybackActive,
   onPlaybackAdvanced,
@@ -203,6 +206,11 @@ export default function VideoComponent({
         // @ts-ignore
         ref={playerRef}
         source={source}
+        preferredForwardBufferDuration={
+          Platform.OS === "ios" && Platform.isTV && activeTvLive
+            ? 12
+            : undefined
+        }
         style={(style as any) ?? [styles.fullScreen, StyleSheet.absoluteFill]}
         controls={controls !== undefined ? controls : true}
         appliesPreferredDisplayCriteriaAutomatically={

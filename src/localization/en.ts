@@ -72,6 +72,8 @@ export const en = {
     "This video is not available for your account. Sign in or use an account that can watch it.",
   "video.playback.membersOnly":
     "This video is only available to channel members. Sign in with an account that has a membership for this channel.",
+  "video.playback.liveUnavailable":
+    "YouTube did not provide a stream compatible with Apple TV for this live broadcast. Try again later.",
   "video.playback.exhausted":
     "None of the available playback types worked. Please try again.",
   "settings.resolution.localHlsAv1":
@@ -507,6 +509,11 @@ export const en = {
   "video.download.failed": "Audio download failed",
   "video.action.description": "Description",
   "video.action.comments": "Comments",
+  "video.liveChat.hide": "Hide chat",
+  "video.liveChat.show": "Show chat",
+  "video.liveChat.loading": "Loading live chat",
+  "video.liveChat.unavailable": "Live chat is unavailable",
+  "video.liveChat.viewer": "Viewer",
   "video.action.queue": "Queue",
   "video.description.title": "Description",
   "video.description.empty": "This video has no description.",

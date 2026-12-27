@@ -76,6 +76,8 @@ export const ru: Record<TranslationKey, string> = {
     "Это видео недоступно для вашего аккаунта. Войдите в другой аккаунт, которому доступен просмотр.",
   "video.playback.membersOnly":
     "Это видео доступно только участникам канала. Войдите в аккаунт с платной подпиской на этот канал.",
+  "video.playback.liveUnavailable":
+    "YouTube не предоставил поток для этого эфира в формате Apple TV. Попробуйте ещё раз позже.",
   "video.playback.exhausted":
     "Не удалось запустить видео ни одним из доступных способов. Попробуйте ещё раз.",
   "settings.resolution.localHlsAv1":
@@ -520,6 +522,11 @@ export const ru: Record<TranslationKey, string> = {
   "video.download.failed": "Не удалось скачать аудио",
   "video.action.description": "Описание",
   "video.action.comments": "Комментарии",
+  "video.liveChat.hide": "Скрыть чат",
+  "video.liveChat.show": "Показать чат",
+  "video.liveChat.loading": "Загружаем чат",
+  "video.liveChat.unavailable": "Чат недоступен",
+  "video.liveChat.viewer": "Зритель",
   "video.action.queue": "Очередь",
   "video.description.title": "Описание",
   "video.description.empty": "У этого видео нет описания.",
